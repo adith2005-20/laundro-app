@@ -1,11 +1,37 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
-import { useThemeColor } from "heroui-native";
+
+import { useDemoApp } from "@/contexts/demo-app-context";
+import { authClient } from "@/lib/auth-client";
+import { useUITheme } from "@/lib/ui-theme";
 
 export default function TabLayout() {
-  const themeColorForeground = useThemeColor("foreground");
-  const themeColorBackground = useThemeColor("background");
-  const themeColorAccent = useThemeColor("accent");
+  const theme = useUITheme();
+  const { data: session } = authClient.useSession();
+  const demo = useDemoApp();
+  const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
+  const role = liveRole ?? demo.currentUser.role;
+
+  const tabConfig = {
+    student: {
+      index: { title: "Home", icon: "home" as const },
+      scanner: { title: "Collect", icon: "scan" as const },
+      schedule: { title: "Schedule", icon: "calendar-clear" as const },
+      profile: { title: "Profile", icon: "person-circle" as const },
+    },
+    worker: {
+      index: { title: "Board", icon: "grid" as const },
+      scanner: { title: "Scan", icon: "scan" as const },
+      schedule: { title: "Ops", icon: "layers" as const },
+      profile: { title: "Account", icon: "person-circle" as const },
+    },
+    admin: {
+      index: { title: "Overview", icon: "stats-chart" as const },
+      scanner: { title: "Assign", icon: "barcode" as const },
+      schedule: { title: "Calendar", icon: "calendar-clear" as const },
+      profile: { title: "Admin", icon: "shield-checkmark" as const },
+    },
+  }[role];
 
   return (
     <Tabs
@@ -13,61 +39,69 @@ export default function TabLayout() {
         headerShown: false,
         tabBarStyle: {
           position: "absolute",
-          height: 76,
           left: 14,
           right: 14,
-          bottom: 16,
+          bottom: 14,
+          height: 78,
           borderRadius: 28,
-          backgroundColor: `${themeColorBackground}F2`,
+          backgroundColor: theme.tabBarBg,
           borderTopWidth: 0,
+          borderWidth: 0,
           paddingTop: 10,
           paddingBottom: 10,
           paddingHorizontal: 8,
+          boxShadow: theme.shadow,
         },
-        tabBarActiveTintColor: themeColorAccent,
-        tabBarInactiveTintColor: themeColorForeground,
+        tabBarActiveTintColor: theme.accent,
+        tabBarInactiveTintColor: theme.textMuted,
         tabBarLabelStyle: {
           fontSize: 11,
-          fontWeight: "700",
+          fontFamily: "Inter_700Bold",
         },
         sceneStyle: {
-          backgroundColor: themeColorBackground,
+          backgroundColor: theme.appBg,
+        },
+        tabBarItemStyle: {
+          borderRadius: 20,
+        },
+        tabBarIconStyle: {
+          marginBottom: 2,
         },
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
-          title: "Home",
+          title: tabConfig.index.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
-            <Ionicons name="home" size={size} color={color} />
+            <Ionicons name={tabConfig.index.icon} size={size} color={color} />
           ),
         }}
       />
       <Tabs.Screen
         name="scanner"
         options={{
-          title: "Scan",
+          title: tabConfig.scanner.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
-            <Ionicons name="scan-circle" size={size + 4} color={color} />
+            <Ionicons name={tabConfig.scanner.icon} size={size + 2} color={color} />
           ),
         }}
       />
       <Tabs.Screen
         name="schedule"
         options={{
-          title: "Schedule",
+          title: tabConfig.schedule.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
-            <Ionicons name="calendar-clear" size={size} color={color} />
+            <Ionicons name={tabConfig.schedule.icon} size={size} color={color} />
           ),
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
-          title: "Profile",
+          title: tabConfig.profile.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
-            <Ionicons name="person-circle" size={size} color={color} />
+            <Ionicons name={tabConfig.profile.icon} size={size} color={color} />
           ),
         }}
       />

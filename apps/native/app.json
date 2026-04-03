@@ -10,6 +10,12 @@
     "slug": "laundro",
     "plugins": [
       "expo-font",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Laundro to scan laundry barcodes."
+        }
+      ],
       "expo-router",
       "expo-secure-store",
       "expo-web-browser"

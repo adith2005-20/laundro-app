@@ -1,7 +1,8 @@
-import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
-import { cn, useThemeColor } from "heroui-native";
+import { cn } from "heroui-native";
 import type { PropsWithChildren } from "react";
 import { View, type ViewProps } from "react-native";
+
+import { useUITheme } from "@/lib/ui-theme";
 
 type GlassPanelProps = PropsWithChildren<
   ViewProps & {
@@ -10,27 +11,20 @@ type GlassPanelProps = PropsWithChildren<
 >;
 
 export function GlassPanel({ children, className, style, ...props }: GlassPanelProps) {
-  const background = useThemeColor("background");
-  const liquidGlassAvailable = isLiquidGlassAvailable();
-
-  if (liquidGlassAvailable) {
-    return (
-      <GlassView
-        glassEffectStyle="regular"
-        tintColor={background}
-        className={cn("overflow-hidden rounded-[28px]", className)}
-        style={style}
-        {...props}
-      >
-        {children}
-      </GlassView>
-    );
-  }
+  const theme = useUITheme();
 
   return (
     <View
-      className={cn("overflow-hidden rounded-[28px] border border-white/15 bg-white/10", className)}
-      style={style}
+      className={cn("overflow-hidden rounded-[28px]", className)}
+      style={[
+        {
+          borderRadius: 28,
+          borderCurve: "continuous",
+          backgroundColor: theme.panelBg,
+          boxShadow: theme.shadow,
+        },
+        style,
+      ]}
       {...props}
     >
       {children}

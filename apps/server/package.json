@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsdown",
     "check-types": "tsc -b",
+    "seed:live-flow": "node --env-file=.env --import tsx ./scripts/seed-live-flow.ts",
     "compile": "bun build --compile --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "node --watch --import tsx src/index.ts",
     "start": "node dist/index.mjs"
@@ -18,6 +19,7 @@
     "@laundro/env": "workspace:*",
     "@trpc/server": "catalog:",
     "better-auth": "catalog:",
+    "drizzle-orm": "^0.45.1",
     "dotenv": "catalog:",
     "hono": "catalog:",
     "zod": "catalog:"

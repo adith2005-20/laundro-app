@@ -1,5 +1,5 @@
-import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import { useThemeColor } from "heroui-native";
+import { Ionicons } from "@expo/vector-icons";
+import LottieView from "lottie-react-native";
 import { useEffect } from "react";
 import { Text, View, useWindowDimensions } from "react-native";
 import Animated, {
@@ -12,6 +12,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { GlassPanel } from "@/components/glass-panel";
+import { useUITheme } from "@/lib/ui-theme";
 
 type LaundryStatus = "scheduled" | "submitted" | "washed" | "collected";
 
@@ -20,6 +21,9 @@ type LaundryStatusHeroProps = {
   subheadline: string;
   status: LaundryStatus;
 };
+
+const washingMachineAnimation = require("@/assets/lottie/washing-machine.json");
+const cleanShirtAnimation = require("@/assets/lottie/clean-shirt.json");
 
 function OrbitingBadge({ color, delay }: { color: string; delay: number }) {
   const spin = useSharedValue(0);
@@ -66,9 +70,10 @@ function OrbitingBadge({ color, delay }: { color: string; delay: number }) {
 }
 
 function AnimatedLaundryGlyph({ status }: { status: LaundryStatus }) {
-  const primary = useThemeColor("accent");
-  const success = useThemeColor("success");
-  const warning = "#F59E0B";
+  const theme = useUITheme();
+  const primary = theme.accent;
+  const success = theme.success;
+  const warning = theme.warning;
   const pulse = useSharedValue(1);
 
   useEffect(() => {
@@ -89,7 +94,7 @@ function AnimatedLaundryGlyph({ status }: { status: LaundryStatus }) {
   const shellColor = status === "washed" || status === "collected" ? success : primary;
 
   return (
-    <View style={{ width: 180, height: 180, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ width: 160, height: 160, alignItems: "center", justifyContent: "center" }}>
       {status === "submitted" ? (
         <>
           <OrbitingBadge color={primary} delay={0} />
@@ -101,23 +106,21 @@ function AnimatedLaundryGlyph({ status }: { status: LaundryStatus }) {
       <Animated.View
         style={[
           {
-            width: 128,
-            height: 128,
+            width: 124,
+            height: 124,
             borderRadius: 999,
             alignItems: "center",
             justifyContent: "center",
-            backgroundColor: `${shellColor}22`,
-            borderWidth: 1,
-            borderColor: `${shellColor}44`,
+            backgroundColor: theme.isLight ? "#FFFFFFCC" : theme.panelAlt,
           },
           pulseStyle,
         ]}
       >
         {status === "submitted" ? (
-          <MaterialCommunityIcons name="washing-machine" size={62} color={primary} />
+          <LottieView autoPlay loop source={washingMachineAnimation} style={{ width: 84, height: 84 }} />
         ) : null}
         {status === "washed" ? (
-          <MaterialCommunityIcons name="tshirt-crew-outline" size={62} color={success} />
+          <LottieView autoPlay loop source={cleanShirtAnimation} style={{ width: 84, height: 84 }} />
         ) : null}
         {status === "collected" ? (
           <Ionicons name="checkmark-done-circle-outline" size={62} color={success} />
@@ -135,10 +138,23 @@ export function LaundryStatusHero({
   subheadline,
   status,
 }: LaundryStatusHeroProps) {
-  const foreground = useThemeColor("foreground");
-  const muted = useThemeColor("muted");
+  const theme = useUITheme();
   const { height } = useWindowDimensions();
-  const heroHeight = Math.max(260, Math.min(340, height * 0.32));
+  const heroHeight = Math.max(250, Math.min(312, height * 0.285));
+  const tone = status === "washed" || status === "collected"
+    ? theme.isLight
+      ? "#FDEFD9"
+      : "#16221D"
+    : theme.isLight
+      ? "#FFE8EE"
+      : "#24171D";
+  const accentBlob = status === "washed" || status === "collected"
+    ? theme.isLight
+      ? "#FFD68A"
+      : "rgba(73, 197, 139, 0.26)"
+    : theme.isLight
+      ? "#FF8DA4"
+      : "rgba(255, 90, 119, 0.28)";
 
   return (
     <GlassPanel
@@ -146,51 +162,78 @@ export function LaundryStatusHero({
         minHeight: heroHeight,
         padding: 24,
         justifyContent: "space-between",
-        backgroundColor: "rgba(17, 24, 39, 0.18)",
+        backgroundColor: tone,
       }}
     >
       <View
         style={{
           position: "absolute",
-          top: -40,
-          right: -20,
-          width: 180,
-          height: 180,
+          top: -46,
+          right: -34,
+          width: 196,
+          height: 196,
           borderRadius: 999,
-          backgroundColor: "rgba(59, 130, 246, 0.18)",
+          backgroundColor: accentBlob,
         }}
       />
       <View
         style={{
           position: "absolute",
-          bottom: -50,
-          left: -30,
-          width: 160,
-          height: 160,
+          bottom: -58,
+          left: -34,
+          width: 164,
+          height: 164,
           borderRadius: 999,
-          backgroundColor: "rgba(16, 185, 129, 0.18)",
+          backgroundColor: theme.isLight ? "#FFFFFFB8" : "rgba(255,255,255,0.04)",
         }}
       />
 
-      <View style={{ gap: 8 }}>
+      <View style={{ gap: 10 }}>
+        <View
+          style={{
+            alignSelf: "flex-start",
+            borderRadius: 999,
+            backgroundColor: theme.isLight ? "#FFFFFFA6" : "rgba(255,255,255,0.08)",
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+          }}
+        >
+          <Text
+            style={{
+              color: theme.isLight ? theme.accentText : theme.accentText,
+              fontFamily: "Inter_700Bold",
+              fontSize: 12,
+            }}
+          >
+            {status}
+          </Text>
+        </View>
         <Text
           selectable
           style={{
-            color: foreground,
+            color: theme.text,
             fontSize: 30,
             lineHeight: 34,
-            fontWeight: "800",
-            maxWidth: "74%",
+            fontFamily: "Inter_900Black",
+            maxWidth: "58%",
           }}
         >
           {headline}
         </Text>
-        <Text selectable style={{ color: muted, fontSize: 15, lineHeight: 22, maxWidth: "74%" }}>
+        <Text
+          selectable
+          style={{
+            color: theme.textMuted,
+            fontSize: 15,
+            lineHeight: 22,
+            maxWidth: "58%",
+          }}
+        >
           {subheadline}
         </Text>
       </View>
 
-      <View style={{ position: "absolute", right: 8, bottom: 8 }}>
+      <View style={{ position: "absolute", right: 6, bottom: 8 }}>
         <AnimatedLaundryGlyph status={status} />
       </View>
     </GlassPanel>

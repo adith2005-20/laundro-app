@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo } from "react";
 import { Uniwind, useUniwind } from "uniwind";
 
 type ThemeName = "light" | "dark";
@@ -16,8 +16,14 @@ const AppThemeContext = createContext<AppThemeContextType | undefined>(undefined
 export const AppThemeProvider = ({ children }: { children: React.ReactNode }) => {
   const { theme } = useUniwind();
 
+  useEffect(() => {
+    if (!theme) {
+      Uniwind.setTheme("light");
+    }
+  }, [theme]);
+
   const isLight = useMemo(() => {
-    return theme === "light";
+    return theme !== "dark";
   }, [theme]);
 
   const isDark = useMemo(() => {
@@ -29,12 +35,12 @@ export const AppThemeProvider = ({ children }: { children: React.ReactNode }) =>
   }, []);
 
   const toggleTheme = useCallback(() => {
-    Uniwind.setTheme(theme === "light" ? "dark" : "light");
+    Uniwind.setTheme(theme === "dark" ? "light" : "dark");
   }, [theme]);
 
   const value = useMemo(
     () => ({
-      currentTheme: theme,
+      currentTheme: theme || "light",
       isLight,
       isDark,
       setTheme,
