@@ -5,12 +5,12 @@ import {
   Inter_700Bold,
   Inter_800ExtraBold,
   Inter_900Black,
-  useFonts,
 } from "@expo-google-fonts/inter";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { loadAsync } from "expo-font";
 import { Stack } from "expo-router";
 import { HeroUINativeProvider } from "heroui-native";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Text, TextInput } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -57,19 +57,34 @@ function applyGlobalTypographyDefaults() {
 }
 
 function AppBootstrap() {
-  const [fontsLoaded] = useFonts({
-    Inter_500Medium,
-    Inter_600SemiBold,
-    Inter_700Bold,
-    Inter_800ExtraBold,
-    Inter_900Black,
-  });
+  const [fontsLoaded, setFontsLoaded] = useState(false);
 
   useEffect(() => {
-    if (fontsLoaded) {
-      applyGlobalTypographyDefaults();
+    let isMounted = true;
+
+    async function loadFonts() {
+      try {
+        await loadAsync({
+          Inter_500Medium,
+          Inter_600SemiBold,
+          Inter_700Bold,
+          Inter_800ExtraBold,
+          Inter_900Black,
+        });
+      } finally {
+        if (isMounted) {
+          applyGlobalTypographyDefaults();
+          setFontsLoaded(true);
+        }
+      }
     }
-  }, [fontsLoaded]);
+
+    void loadFonts();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   if (!fontsLoaded) {
     return null;
