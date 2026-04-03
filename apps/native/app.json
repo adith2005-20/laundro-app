@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "scheme": "laundro",
+    "userInterfaceStyle": "automatic",
+    "orientation": "default",
+    "web": {
+      "bundler": "metro"
+    },
+    "name": "laundro",
+    "slug": "laundro",
+    "plugins": ["expo-font"],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}
