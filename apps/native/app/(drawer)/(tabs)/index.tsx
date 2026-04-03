@@ -1,11 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 
+import { AdminAccessGate } from "@/components/admin-access-gate";
+import { AdminActivityChart } from "@/components/admin-activity-chart";
+import { AdminStatCard } from "@/components/admin-stat-card";
 import { GlassPanel } from "@/components/glass-panel";
 import { LaundryStatusHero } from "@/components/laundry-status-hero";
 import { RoleBadge } from "@/components/role-badge";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
+import { getCurrentMonthValue } from "@/lib/admin-runtime";
 import { authClient } from "@/lib/auth-client";
 import { formatHumanDate, getScheduleCopy, getTodayDate, type LaundryStatus } from "@/lib/app-runtime";
 import { useUITheme } from "@/lib/ui-theme";
@@ -36,6 +40,7 @@ export default function HomeScreen() {
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
   const role = liveRole ?? demo.currentUser.role;
   const isLive = !!session?.user;
+  const currentMonth = getCurrentMonthValue();
 
   const liveStudentSummary = useQuery(
     trpc.studentHomeSummary.queryOptions(undefined, {
@@ -43,12 +48,7 @@ export default function HomeScreen() {
     }),
   );
   const liveAdminStats = useQuery(
-    trpc.adminDashboardStats.queryOptions(undefined, {
-      enabled: isLive && role === "admin",
-    }),
-  );
-  const liveAdminUsers = useQuery(
-    trpc.adminListUsers.queryOptions(undefined, {
+    trpc.adminDashboardStats.queryOptions({ month: currentMonth }, {
       enabled: isLive && role === "admin",
     }),
   );
@@ -237,45 +237,168 @@ export default function HomeScreen() {
     );
   }
 
+  const demoMonthlyActivity = Array.from({ length: 31 }, (_, index) => {
+    const serviceDate = `${currentMonth}-${String(index + 1).padStart(2, "0")}`;
+    return {
+      serviceDate,
+      count: demo.orders.filter((item) => item.serviceDate === serviceDate).length,
+    };
+  });
+  const demoOpenComplaints = demo.grievances.filter((item) => item.status !== "resolved");
+  const demoMissingClothes = demoOpenComplaints.filter((item) => item.category === "missing_clothes");
+  const overviewStats = isLive
+    ? liveAdminStats.data
+    : {
+        totalStudents: demo.users.filter((item) => item.role === "student").length,
+        mappedTags: demo.tags.filter((item) => item.status === "assigned").length,
+        unmappedTags: demo.tags.filter((item) => item.status === "unassigned").length,
+        lostTags: demo.tags.filter((item) => item.status === "lost").length,
+        submissionsToday: demo.orders.filter((item) => item.submittedAt?.slice(0, 10) === getTodayDate()).length,
+        submissionsThisWeek: demo.orders.filter((item) => item.submittedAt).length,
+        openComplaints: demoOpenComplaints.length,
+        missingClothesOpen: demoMissingClothes.length,
+        monthlyActivity: demoMonthlyActivity,
+      };
+  const priorityQueue = (isLive ? liveAdminGrievances.data ?? [] : demo.grievances.map((item) => ({
+    ...item,
+    studentName: demo.users.find((user) => user.id === item.userId)?.name ?? "Student",
+    registrationNumber: demo.users.find((user) => user.id === item.userId)?.registrationNumber ?? null,
+    block: demo.users.find((user) => user.id === item.userId)?.block ?? null,
+    roomNumber: demo.users.find((user) => user.id === item.userId)?.roomNumber ?? null,
+  })))
+    .filter((item) => item.category === "missing_clothes" && item.status !== "resolved")
+    .slice(0, 4);
+
   return (
-    <ScreenShell
-      title="Ops overview"
-      role="admin"
-    >
-      <View className="flex-row gap-3">
-        <DashboardCard
-          label="Users"
-          value={String(isLive ? liveAdminUsers.data?.length ?? 0 : demo.users.length)}
-        />
-        <DashboardCard
-          label="Open issues"
-          value={String(
-            isLive
-              ? liveAdminGrievances.data?.filter((item) => item.status !== "resolved").length ?? 0
-              : demo.grievances.filter((item) => item.status !== "resolved").length,
-          )}
-        />
-      </View>
+    <AdminAccessGate role={role} title="Ops overview">
+      <ScreenShell
+        title="Ops overview"
+        role="admin"
+      >
+        {isLive && liveAdminStats.isPending ? (
+          <GlassPanel className="p-5">
+            <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Loading admin dashboard...</Text>
+          </GlassPanel>
+        ) : null}
 
-      <View className="flex-row gap-3">
-        <DashboardCard
-          label="Tags"
-          value={String(isLive ? liveAdminStats.data?.tags ?? 0 : demo.tags.length)}
-        />
-        <DashboardCard
-          label="Orders"
-          value={String(isLive ? liveAdminStats.data?.orders ?? 0 : demo.orders.length)}
-        />
-      </View>
+        {isLive && (liveAdminStats.error || liveAdminGrievances.error) ? (
+          <GlassPanel className="p-5" style={{ backgroundColor: theme.panelSoft }}>
+            <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold" }}>
+              {liveAdminStats.error?.message
+                ?? liveAdminGrievances.error?.message
+                ?? "Admin data could not be loaded"}
+            </Text>
+          </GlassPanel>
+        ) : null}
 
-      <GlassPanel className="p-5">
-        <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-          Focus
-        </Text>
-        <View style={{ gap: 12 }}>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>Map tags. Publish room dates. Clear tickets.</Text>
+        <View className="flex-row gap-3">
+          <AdminStatCard
+            label="Students"
+            value={String(overviewStats?.totalStudents ?? 0)}
+            detail="Registered student accounts in the system"
+          />
+          <AdminStatCard
+            label="Open complaints"
+            value={String(overviewStats?.openComplaints ?? 0)}
+            detail="Tickets waiting on admin or worker action"
+            tone="warning"
+          />
         </View>
-      </GlassPanel>
-    </ScreenShell>
+
+        <View className="flex-row gap-3">
+          <AdminStatCard
+            label="Mapped tags"
+            value={String(overviewStats?.mappedTags ?? 0)}
+            detail={`${overviewStats?.unmappedTags ?? 0} still unmapped`}
+            tone="accent"
+          />
+          <AdminStatCard
+            label="Missing clothes"
+            value={String(overviewStats?.missingClothesOpen ?? 0)}
+            detail={`${overviewStats?.lostTags ?? 0} tags marked lost`}
+            tone="warning"
+          />
+        </View>
+
+        <View className="flex-row gap-3">
+          <AdminStatCard
+            label="Submitted today"
+            value={String(overviewStats?.submissionsToday ?? 0)}
+            detail="Bags scanned in at the counter today"
+          />
+          <AdminStatCard
+            label="Submitted this week"
+            value={String(overviewStats?.submissionsThisWeek ?? 0)}
+            detail="Through the current Monday to Sunday cycle"
+          />
+        </View>
+
+        <GlassPanel className="p-5">
+          <View style={{ gap: 8, marginBottom: 18 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Monthly activity
+            </Text>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Laundry volume for {currentMonth}. Use this to spot heavy room clusters and quieter
+              days before you publish next month’s calendar.
+            </Text>
+          </View>
+          <AdminActivityChart points={overviewStats?.monthlyActivity ?? []} />
+        </GlassPanel>
+
+        <GlassPanel className="p-5">
+          <View style={{ gap: 8, marginBottom: 16 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Priority queue
+            </Text>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Missing clothes complaints stay visible here until resolved.
+            </Text>
+          </View>
+          <View style={{ gap: 12 }}>
+            {priorityQueue.length ? (
+              priorityQueue.map((ticket) => (
+                <View
+                  key={ticket.id}
+                  style={{
+                    borderRadius: 24,
+                    backgroundColor: theme.panelSoft,
+                    padding: 16,
+                  }}
+                >
+                  <Text style={{ color: theme.accentText, fontFamily: "Inter_800ExtraBold" }}>
+                    {ticket.title}
+                  </Text>
+                  <Text style={{ color: theme.text, marginTop: 8 }}>
+                    {ticket.studentName}
+                    {ticket.registrationNumber ? ` • ${ticket.registrationNumber}` : ""}
+                  </Text>
+                  <Text style={{ color: theme.textMuted, marginTop: 8, lineHeight: 22 }}>
+                    {ticket.description}
+                  </Text>
+                  <Text style={{ color: theme.accentText, marginTop: 10, fontFamily: "Inter_700Bold" }}>
+                    {ticket.block && ticket.roomNumber ? `${ticket.block}-${ticket.roomNumber}` : "Room pending"}
+                  </Text>
+                </View>
+              ))
+            ) : (
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                No open missing clothes complaints right now.
+              </Text>
+            )}
+          </View>
+        </GlassPanel>
+
+        <GlassPanel className="p-5">
+          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 12 }}>
+            Admin flow
+          </Text>
+          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+            Assign fresh tags from the Assign tab, publish room-wise weekdays from Calendar, and
+            work through the ticket queue from Admin.
+          </Text>
+        </GlassPanel>
+      </ScreenShell>
+    </AdminAccessGate>
   );
 }

@@ -1,13 +1,24 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system";
 
+import { AdminAccessGate } from "@/components/admin-access-gate";
+import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
+import {
+  formatMonthLabel,
+  getCurrentAcademicYear,
+  getCurrentMonthValue,
+  parseScheduleCsv,
+  type AdminScheduleEntry,
+} from "@/lib/admin-runtime";
 import { authClient } from "@/lib/auth-client";
 import { formatHumanDate } from "@/lib/app-runtime";
-import { hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
+import { hapticError, hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
 import { queryClient, trpc } from "@/utils/trpc";
 
@@ -66,18 +77,25 @@ export default function ScheduleScreen() {
       enabled: isLive && role === "student",
     }),
   );
-  const adminStats = useQuery(
-    trpc.adminDashboardStats.queryOptions(undefined, {
-      enabled: isLive && role === "admin",
-    }),
-  );
 
   const [count, setCount] = useState(0);
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
-  const [academicYear, setAcademicYear] = useState("2026-27");
-  const [block, setBlock] = useState("A");
-  const [roomNumber, setRoomNumber] = useState("101");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const [month, setMonth] = useState(getCurrentMonthValue());
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [uploadedEntries, setUploadedEntries] = useState<AdminScheduleEntry[]>([]);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
+  const publishedAdminSchedule = useQuery(
+    trpc.adminMonthlySchedule.queryOptions(
+      {
+        academicYear,
+        month,
+      },
+      {
+        enabled: isLive && role === "admin",
+      },
+    ),
+  );
 
   useEffect(() => {
     if (isLive && studentSummary.data?.latestOrder?.clothesCount !== undefined) {
@@ -118,10 +136,12 @@ export default function ScheduleScreen() {
     }),
   );
 
-  const createMonthlySchedule = useMutation(
-    trpc.adminCreateMonthlySchedule.mutationOptions({
+  const saveMonthlySchedule = useMutation(
+    trpc.adminSaveMonthlySchedule.mutationOptions({
       onSuccess(data) {
-        setAdminMessage(`Published ${data.length} entries for ${block}-${roomNumber}`);
+        setAdminMessage(`Saved ${data.entryCount} room-day entries for ${formatMonthLabel(data.month)}`);
+        setUploadedEntries([]);
+        setCsvFileName(null);
         queryClient.invalidateQueries();
       },
     }),
@@ -137,6 +157,15 @@ export default function ScheduleScreen() {
         .sort((left, right) => left.serviceDate.localeCompare(right.serviceDate)),
     [demo.currentUser.block, demo.currentUser.roomNumber, demo.schedules],
   );
+  const adminScheduleEntries = useMemo(
+    () =>
+      demo.schedules.filter(
+        (item) => item.academicYear === academicYear && item.serviceDate.startsWith(month),
+      ),
+    [academicYear, demo.schedules, month],
+  );
+  const publishedEntries = isLive ? publishedAdminSchedule.data ?? [] : adminScheduleEntries;
+  const previewEntries = uploadedEntries.length ? uploadedEntries : publishedEntries;
 
   function syncCount() {
     try {
@@ -170,34 +199,74 @@ export default function ScheduleScreen() {
     }
   }
 
-  function publishSchedule() {
+  async function importCsvSchedule() {
     try {
       hapticImpact();
-      if (!isLive) {
-        const next = demo.adminPublishSchedule({
-          academicYear,
-          block,
-          roomNumber,
-        });
-        setAdminMessage(next.message);
-        hapticSuccess();
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["text/csv", "text/comma-separated-values", "application/vnd.ms-excel"],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+
+      if (result.canceled) {
         return;
       }
 
-      createMonthlySchedule.mutate({
+      const asset = result.assets[0];
+      if (!asset?.uri) {
+        throw new Error("Selected file could not be read");
+      }
+
+      const raw = await FileSystem.readAsStringAsync(asset.uri);
+      const parsed = parseScheduleCsv(raw);
+
+      setMonth(parsed.month);
+      setUploadedEntries(parsed.entries);
+      setCsvFileName(asset.name ?? "schedule.csv");
+      setAdminMessage(
+        `Imported ${parsed.entries.length} schedule rows for ${formatMonthLabel(parsed.month)}`,
+      );
+      hapticSuccess();
+    } catch (error) {
+      hapticError();
+      setAdminMessage(error instanceof Error ? error.message : "CSV import failed");
+    }
+  }
+
+  function clearImportedCsv() {
+    setUploadedEntries([]);
+    setCsvFileName(null);
+    setAdminMessage("Removed the uploaded CSV preview");
+  }
+
+  function saveAdminSchedule() {
+    if (!uploadedEntries.length) {
+      setAdminMessage("Upload a monthly CSV before saving the schedule");
+      return;
+    }
+
+    try {
+      hapticImpact();
+      if (!isLive) {
+        const result = demo.adminSaveMonthlySchedule({
+          academicYear,
+          month,
+          entries: uploadedEntries,
+        });
+        setAdminMessage(result.message);
+        hapticSuccess();
+        setUploadedEntries([]);
+        setCsvFileName(null);
+        return;
+      }
+
+      saveMonthlySchedule.mutate({
         academicYear,
-        entries: [0, 7, 14, 21].map((offset) => {
-          const date = new Date();
-          date.setDate(date.getDate() + offset);
-          return {
-            serviceDate: date.toISOString().slice(0, 10),
-            block: block.trim().toUpperCase(),
-            roomNumber: roomNumber.trim(),
-          };
-        }),
+        month,
+        entries: uploadedEntries,
       });
     } catch (error) {
-      setAdminMessage(error instanceof Error ? error.message : "Schedule publish failed");
+      setAdminMessage(error instanceof Error ? error.message : "Schedule save failed");
     }
   }
 
@@ -350,77 +419,180 @@ export default function ScheduleScreen() {
 
   if (role === "admin") {
     return (
-      <ScreenShell
-        title="Schedule publishing"
-        role="admin"
-      >
-        <GlassPanel className="p-5" style={{ gap: 16 }}>
-          <InputField
-            label="Academic year"
-            value={academicYear}
-            onChangeText={setAcademicYear}
-            placeholder="2026-27"
-          />
-          <View className="flex-row gap-3">
-            <View style={{ flex: 1 }}>
-              <InputField label="Block" value={block} onChangeText={setBlock} placeholder="A" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <InputField
-                label="Room number"
-                value={roomNumber}
-                onChangeText={setRoomNumber}
-                placeholder="101"
-              />
-            </View>
-          </View>
-          <Pressable
-            onPress={publishSchedule}
-            style={{
-              borderRadius: 24,
-              borderCurve: "continuous",
-              backgroundColor: theme.accent,
-              alignItems: "center",
-              paddingVertical: 16,
-            }}
-          >
-            <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-              {createMonthlySchedule.isPending ? "Publishing..." : "Publish 4-week schedule"}
+      <AdminAccessGate role={role} title="Schedule publishing">
+        <ScreenShell
+          title="Schedule publishing"
+          role="admin"
+        >
+          {isLive && publishedAdminSchedule.isPending ? (
+            <GlassPanel className="p-5">
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Loading month schedule...</Text>
+            </GlassPanel>
+          ) : null}
+
+          {isLive && publishedAdminSchedule.error ? (
+            <GlassPanel className="p-5" style={{ backgroundColor: theme.panelSoft }}>
+              <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold" }}>
+                {publishedAdminSchedule.error.message}
+              </Text>
+            </GlassPanel>
+          ) : null}
+
+          <GlassPanel className="p-5" style={{ gap: 16 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Monthly CSV import
             </Text>
-          </Pressable>
-        </GlassPanel>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Upload a CSV for one month, preview the imported room-wise rows, then publish it.
+              Students and dhobi workers read directly from this schedule.
+            </Text>
 
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Notes
-          </Text>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-            This creates four weekly entries for the given room as a simple admin-side seed. It is
-            enough to test the student home, count-sync, worker scan, and collection flow.
-          </Text>
-          {adminMessage ? <Text style={{ color: theme.text, marginTop: 16, fontFamily: "Inter_700Bold" }}>{adminMessage}</Text> : null}
-        </GlassPanel>
-
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Totals
-          </Text>
-          <View className="flex-row gap-3">
-            <View style={{ flex: 1, borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-              <Text style={{ color: theme.textSoft }}>Users</Text>
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black", marginTop: 8 }}>
-                {isLive ? adminStats.data?.users ?? 0 : demo.users.length}
+            <InputField
+              label="Academic year"
+              value={academicYear}
+              onChangeText={setAcademicYear}
+              placeholder="2026-27"
+            />
+            <InputField
+              label="Month"
+              value={month}
+              onChangeText={setMonth}
+              placeholder="2026-04"
+            />
+            <View
+              style={{
+                borderRadius: 22,
+                borderCurve: "continuous",
+                backgroundColor: theme.panelAlt,
+                padding: 16,
+                gap: 8,
+              }}
+            >
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                Required CSV columns
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                `serviceDate`, `block`, and either `roomNumber` or `roomStart` + `roomEnd`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                Supported date formats: `YYYY-MM-DD` or `DD/MM/YYYY`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                Room ranges are expanded during import. Example with one room column:
+                `serviceDate,block,roomNumber` then `2026-04-07,A,101-301`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                Example with range columns: `serviceDate,block,roomStart,roomEnd` then
+                `2026-04-07,A,101,301`
               </Text>
             </View>
-            <View style={{ flex: 1, borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-              <Text style={{ color: theme.textSoft }}>Orders</Text>
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black", marginTop: 8 }}>
-                {isLive ? adminStats.data?.orders ?? 0 : demo.orders.length}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Upload schedule CSV"
+              onPress={() => {
+                void importCsvSchedule();
+              }}
+              style={{
+                borderRadius: 24,
+                borderCurve: "continuous",
+                backgroundColor: theme.accent,
+                alignItems: "center",
+                paddingVertical: 16,
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
+                Upload CSV
+              </Text>
+            </Pressable>
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
+              Imported file
+            </Text>
+            <View style={{ gap: 10 }}>
+              {csvFileName ? (
+                <>
+                  <View
+                    style={{
+                      borderRadius: 22,
+                      backgroundColor: theme.panelAlt,
+                      padding: 14,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{csvFileName}</Text>
+                    <Text style={{ color: theme.textSoft }}>
+                      {uploadedEntries.length} rows ready for {formatMonthLabel(month)}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear uploaded CSV"
+                    onPress={clearImportedCsv}
+                    style={{
+                      borderRadius: 20,
+                      backgroundColor: theme.panelBg,
+                      alignItems: "center",
+                      paddingVertical: 12,
+                    }}
+                  >
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Clear import</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                  No CSV uploaded yet. Pick a monthly schedule file to preview it here.
+                </Text>
+              )}
+            </View>
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <View style={{ gap: 8, marginBottom: 16 }}>
+              <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+                Calendar preview
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                {csvFileName
+                  ? `${formatMonthLabel(month)} from the uploaded CSV.`
+                  : `${formatMonthLabel(month)} currently published on the system.`}
               </Text>
             </View>
-          </View>
-        </GlassPanel>
-      </ScreenShell>
+            <AdminScheduleCalendar month={month} entries={previewEntries} />
+          </GlassPanel>
+
+          <GlassPanel className="p-5" style={{ gap: 14 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Publish month
+            </Text>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Saving replaces the currently published entries for this academic year and month with
+              the uploaded CSV rows.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Save ${formatMonthLabel(month)} schedule`}
+              onPress={saveAdminSchedule}
+              style={{
+                borderRadius: 24,
+                borderCurve: "continuous",
+                backgroundColor: theme.accent,
+                alignItems: "center",
+                paddingVertical: 16,
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
+                {saveMonthlySchedule.isPending ? "Saving..." : "Save uploaded month"}
+              </Text>
+            </Pressable>
+            {adminMessage ? (
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{adminMessage}</Text>
+            ) : null}
+          </GlassPanel>
+        </ScreenShell>
+      </AdminAccessGate>
     );
   }
 
