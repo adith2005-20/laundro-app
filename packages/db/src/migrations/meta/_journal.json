@@ -15,6 +15,13 @@
       "when": 1775233595127,
       "tag": "0001_moaning_logan",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1775268000000,
+      "tag": "0002_forum_threads",
+      "breakpoints": true
     }
   ]
 }

@@ -80,6 +80,23 @@ type DemoScanEvent = {
   createdAt: string;
 };
 
+type DemoForumReply = {
+  id: string;
+  postId: string;
+  userId: string;
+  body: string;
+  createdAt: string;
+};
+
+type DemoForumPost = {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  proofImageUrl: string | null;
+  createdAt: string;
+};
+
 type DemoSeed = {
   users: DemoUser[];
   tags: DemoTag[];
@@ -87,6 +104,8 @@ type DemoSeed = {
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
+  forumPosts: DemoForumPost[];
+  forumReplies: DemoForumReply[];
   notifications: DemoNotification[];
   recentScans: DemoScanEvent[];
   currentUserId: string;
@@ -100,6 +119,8 @@ type DemoAppContextValue = {
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
+  forumPosts: DemoForumPost[];
+  forumReplies: DemoForumReply[];
   notifications: DemoNotification[];
   recentScans: DemoScanEvent[];
   switchPersona: (userId: string) => void;
@@ -123,6 +144,15 @@ type DemoAppContextValue = {
     category: GrievanceCategory;
     title: string;
     description: string;
+  }) => { message: string };
+  createForumPost: (input: {
+    title: string;
+    description: string;
+    proofImageUrl?: string | null;
+  }) => { message: string };
+  replyToForumPost: (input: {
+    postId: string;
+    body: string;
   }) => { message: string };
   workerScanLaundry: (input: { tagCode: string }) => {
     message: string;
@@ -272,6 +302,25 @@ function buildSeed(): DemoSeed {
         createdAt: nowIso(),
       },
     ],
+    forumPosts: [
+      {
+        id: "forum-post-1",
+        userId: ownerId,
+        title: "Extra black hoodie received",
+        description: "I received an extra black hoodie in today’s batch. Posting here so the owner can identify it.",
+        proofImageUrl: "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=900&q=80",
+        createdAt: nowIso(),
+      },
+    ],
+    forumReplies: [
+      {
+        id: "forum-reply-1",
+        postId: "forum-post-1",
+        userId: proxyId,
+        body: "That looks close to mine. Can you share the size tag once you check?",
+        createdAt: nowIso(),
+      },
+    ],
     notifications: [],
     recentScans: [],
     currentUserId: ownerId,
@@ -296,6 +345,8 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
       orders: seed.orders,
       proxies: seed.proxies,
       grievances: seed.grievances,
+      forumPosts: seed.forumPosts,
+      forumReplies: seed.forumReplies,
       notifications: seed.notifications,
       recentScans: seed.recentScans,
       switchPersona(userId) {
@@ -520,6 +571,45 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         }));
 
         return { message: "Issue submitted" };
+      },
+      createForumPost(input) {
+        setSeed((current) => ({
+          ...current,
+          forumPosts: [
+            {
+              id: `forum-post-${current.forumPosts.length + 1}`,
+              userId: current.currentUserId,
+              title: input.title.trim(),
+              description: input.description.trim(),
+              proofImageUrl: input.proofImageUrl?.trim() || null,
+              createdAt: nowIso(),
+            },
+            ...current.forumPosts,
+          ],
+        }));
+
+        return { message: "Forum post published" };
+      },
+      replyToForumPost(input) {
+        setSeed((current) => {
+          const post = current.forumPosts.find((item) => item.id === input.postId);
+          if (!post) {
+            throw new Error("Forum post not found");
+          }
+
+          return {
+            ...current,
+            forumReplies: current.forumReplies.concat({
+              id: `forum-reply-${current.forumReplies.length + 1}`,
+              postId: input.postId,
+              userId: current.currentUserId,
+              body: input.body.trim(),
+              createdAt: nowIso(),
+            }),
+          };
+        });
+
+        return { message: "Reply added" };
       },
       workerScanLaundry(input) {
         const tagCode = input.tagCode.trim().toUpperCase();

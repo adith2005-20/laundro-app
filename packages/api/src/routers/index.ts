@@ -2,6 +2,8 @@ import { db } from "@laundro/db";
 import { USER_ROLES } from "@laundro/db/roles";
 import { user } from "@laundro/db/schema/auth";
 import {
+  forumPost,
+  forumReply,
   grievance,
   laundryOrder,
   laundryProxy,
@@ -693,6 +695,130 @@ export const appRouter = router({
         });
 
       return created;
+    }),
+  forumList: protectedProcedure.query(async () => {
+    const posts = await db
+      .select({
+        id: forumPost.id,
+        title: forumPost.title,
+        description: forumPost.description,
+        proofImageUrl: forumPost.proofImageUrl,
+        createdAt: forumPost.createdAt,
+        updatedAt: forumPost.updatedAt,
+        author: {
+          id: user.id,
+          name: user.name,
+          role: user.role,
+        },
+      })
+      .from(forumPost)
+      .innerJoin(user, eq(forumPost.userId, user.id))
+      .orderBy(desc(forumPost.createdAt));
+
+    const replies = await db
+      .select({
+        id: forumReply.id,
+        postId: forumReply.postId,
+        body: forumReply.body,
+        createdAt: forumReply.createdAt,
+        updatedAt: forumReply.updatedAt,
+        author: {
+          id: user.id,
+          name: user.name,
+          role: user.role,
+        },
+      })
+      .from(forumReply)
+      .innerJoin(user, eq(forumReply.userId, user.id))
+      .orderBy(asc(forumReply.createdAt));
+
+    return posts.map((post) => ({
+      ...post,
+      replies: replies.filter((reply) => reply.postId === post.id),
+    }));
+  }),
+  forumCreatePost: protectedProcedure
+    .input(
+      z.object({
+        title: z.string().trim().min(3).max(120),
+        description: z.string().trim().min(10).max(2000),
+        proofImageUrl: z.string().trim().url().nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [created] = await db
+        .insert(forumPost)
+        .values({
+          id: crypto.randomUUID(),
+          userId: ctx.session.user.id,
+          title: input.title,
+          description: input.description,
+          proofImageUrl: input.proofImageUrl ?? null,
+        })
+        .returning({
+          id: forumPost.id,
+          title: forumPost.title,
+          description: forumPost.description,
+          proofImageUrl: forumPost.proofImageUrl,
+          createdAt: forumPost.createdAt,
+          updatedAt: forumPost.updatedAt,
+        });
+
+      return {
+        ...created,
+        author: {
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+          role: ctx.session.user.role,
+        },
+        replies: [],
+      };
+    }),
+  forumReplyToPost: protectedProcedure
+    .input(
+      z.object({
+        postId: z.string().min(1),
+        body: z.string().trim().min(2).max(1000),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [post] = await db
+        .select({ id: forumPost.id })
+        .from(forumPost)
+        .where(eq(forumPost.id, input.postId))
+        .limit(1);
+
+      if (!post) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Forum post not found",
+        });
+      }
+
+      const [created] = await db
+        .insert(forumReply)
+        .values({
+          id: crypto.randomUUID(),
+          postId: input.postId,
+          userId: ctx.session.user.id,
+          body: input.body,
+        })
+        .returning({
+          id: forumReply.id,
+          postId: forumReply.postId,
+          body: forumReply.body,
+          createdAt: forumReply.createdAt,
+          updatedAt: forumReply.updatedAt,
+        });
+
+      return {
+        ...created,
+        author: {
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+          role: ctx.session.user.role,
+        },
+      };
     }),
   workerScanLaundry: workerProcedure
     .input(

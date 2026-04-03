@@ -19,7 +19,7 @@
     "@gorhom/bottom-sheet": "^5",
     "@laundro/api": "workspace:*",
     "@laundro/env": "workspace:*",
-    "@lottiefiles/dotlottie-react": "^0.13.5",
+    "@lottiefiles/dotlottie-react": "^0.18.9",
     "@react-navigation/drawer": "^7.3.9",
     "@react-navigation/elements": "^2.8.1",
     "@tanstack/react-form": "^1.28.0",
