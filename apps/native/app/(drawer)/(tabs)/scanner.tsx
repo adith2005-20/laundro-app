@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeType } from "expo-camera";
 import LottieView from "lottie-react-native";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useDemoApp } from "@/contexts/demo-app-context";
@@ -12,6 +12,8 @@ import { queryClient, trpc } from "@/utils/trpc";
 
 const successAnimation = require("@/assets/lottie/success-check.json");
 const warningAnimation = require("@/assets/lottie/warning.json");
+const FEEDBACK_DURATION_MS = 2400;
+const SCAN_LOCK_DURATION_MS = FEEDBACK_DURATION_MS + 350;
 
 const barcodeTypes: BarcodeType[] = [
   "qr",
@@ -152,6 +154,9 @@ export default function ScannerScreen() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [feedbackId, setFeedbackId] = useState(0);
+  const scanLockRef = useRef(false);
+  const scanLockTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastScanRef = useRef<{ code: string; at: number } | null>(null);
 
   const workerScan = useMutation(trpc.workerScanLaundry.mutationOptions());
   const studentCollect = useMutation(trpc.studentCollectLaundry.mutationOptions());
@@ -172,10 +177,31 @@ export default function ScannerScreen() {
 
     const timeoutId = setTimeout(() => {
       setFeedback(null);
-    }, 2400);
+    }, FEEDBACK_DURATION_MS);
 
     return () => clearTimeout(timeoutId);
   }, [feedback]);
+
+  useEffect(() => {
+    return () => {
+      if (scanLockTimeoutRef.current) {
+        clearTimeout(scanLockTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  function lockScanner(duration = SCAN_LOCK_DURATION_MS) {
+    scanLockRef.current = true;
+
+    if (scanLockTimeoutRef.current) {
+      clearTimeout(scanLockTimeoutRef.current);
+    }
+
+    scanLockTimeoutRef.current = setTimeout(() => {
+      scanLockRef.current = false;
+      scanLockTimeoutRef.current = null;
+    }, duration);
+  }
 
   function showFeedback(next: Omit<FeedbackState, "id">) {
     setFeedbackId((current) => {
@@ -258,7 +284,7 @@ export default function ScannerScreen() {
   }
 
   async function handleBarcodeScanned(result: BarcodeScanningResult) {
-    if (isProcessing || feedback) {
+    if (scanLockRef.current || isProcessing || feedback) {
       return;
     }
 
@@ -266,6 +292,17 @@ export default function ScannerScreen() {
     if (!tagCode) {
       return;
     }
+
+    const now = Date.now();
+    if (
+      lastScanRef.current?.code === tagCode &&
+      now - lastScanRef.current.at < SCAN_LOCK_DURATION_MS
+    ) {
+      return;
+    }
+
+    lastScanRef.current = { code: tagCode, at: now };
+    lockScanner();
 
     setIsProcessing(true);
     hapticImpact();
