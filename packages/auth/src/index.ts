@@ -1,5 +1,6 @@
 import { expo } from "@better-auth/expo";
 import { createDb } from "@laundro/db";
+import { DEFAULT_USER_ROLE } from "@laundro/db/roles";
 import * as schema from "@laundro/db/schema/auth";
 import { env } from "@laundro/env/server";
 import { betterAuth } from "better-auth";
@@ -23,6 +24,16 @@ export function createAuth() {
     ],
     emailAndPassword: {
       enabled: true,
+    },
+    user: {
+      additionalFields: {
+        role: {
+          type: "string",
+          required: false,
+          defaultValue: DEFAULT_USER_ROLE,
+          input: false,
+        },
+      },
     },
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,

@@ -1,4 +1,5 @@
 import { initTRPC, TRPCError } from "@trpc/server";
+import type { UserRole } from "@laundro/db/roles";
 
 import type { Context } from "./context";
 
@@ -23,3 +24,22 @@ export const protectedProcedure = t.procedure.use(({ ctx, next }) => {
     },
   });
 });
+
+function createRoleProcedure(allowedRoles: readonly UserRole[]) {
+  return protectedProcedure.use(({ ctx, next }) => {
+    if (!allowedRoles.includes(ctx.session.user.role)) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: `Requires one of: ${allowedRoles.join(", ")}`,
+      });
+    }
+
+    return next({
+      ctx,
+    });
+  });
+}
+
+export const studentProcedure = createRoleProcedure(["student", "admin"]);
+export const workerProcedure = createRoleProcedure(["worker", "admin"]);
+export const adminProcedure = createRoleProcedure(["admin"]);

@@ -1,0 +1,223 @@
+import { relations } from "drizzle-orm";
+import {
+  boolean,
+  date,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+import { user } from "./auth";
+
+export const laundryTagStatusEnum = pgEnum("laundry_tag_status", [
+  "unassigned",
+  "assigned",
+  "lost",
+]);
+
+export const laundryOrderStatusEnum = pgEnum("laundry_order_status", [
+  "scheduled",
+  "submitted",
+  "washed",
+  "collected",
+]);
+
+export const grievanceCategoryEnum = pgEnum("grievance_category", [
+  "general",
+  "missing_clothes",
+]);
+
+export const grievanceStatusEnum = pgEnum("grievance_status", [
+  "open",
+  "in_progress",
+  "resolved",
+]);
+
+export const laundryTag = pgTable(
+  "laundry_tag",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull().unique(),
+    status: laundryTagStatusEnum("status").notNull().default("unassigned"),
+    academicYear: text("academic_year").notNull(),
+    assignedUserId: text("assigned_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    assignedByUserId: text("assigned_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    assignedAt: timestamp("assigned_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_tag_assigned_user_idx").on(table.assignedUserId),
+    index("laundry_tag_status_idx").on(table.status),
+  ],
+);
+
+export const laundrySchedule = pgTable(
+  "laundry_schedule",
+  {
+    id: text("id").primaryKey(),
+    academicYear: text("academic_year").notNull(),
+    serviceDate: date("service_date").notNull(),
+    block: text("block").notNull(),
+    roomNumber: text("room_number").notNull(),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_schedule_service_date_idx").on(table.serviceDate),
+    uniqueIndex("laundry_schedule_unique_room_day_idx").on(
+      table.academicYear,
+      table.serviceDate,
+      table.block,
+      table.roomNumber,
+    ),
+  ],
+);
+
+export const laundryOrder = pgTable(
+  "laundry_order",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    tagId: text("tag_id").references(() => laundryTag.id, { onDelete: "set null" }),
+    serviceDate: date("service_date").notNull(),
+    clothesCount: integer("clothes_count").notNull().default(0),
+    status: laundryOrderStatusEnum("status").notNull().default("scheduled"),
+    submittedAt: timestamp("submitted_at"),
+    washedAt: timestamp("washed_at"),
+    collectedAt: timestamp("collected_at"),
+    collectedByUserId: text("collected_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_order_user_idx").on(table.userId),
+    index("laundry_order_status_idx").on(table.status),
+    uniqueIndex("laundry_order_user_service_date_idx").on(table.userId, table.serviceDate),
+  ],
+);
+
+export const laundryProxy = pgTable(
+  "laundry_proxy",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    proxyUserId: text("proxy_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_proxy_owner_idx").on(table.ownerUserId),
+    index("laundry_proxy_proxy_idx").on(table.proxyUserId),
+  ],
+);
+
+export const grievance = pgTable(
+  "grievance",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    category: grievanceCategoryEnum("category").notNull().default("general"),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    status: grievanceStatusEnum("status").notNull().default("open"),
+    adminNotes: text("admin_notes"),
+    resolvedAt: timestamp("resolved_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("grievance_user_idx").on(table.userId),
+    index("grievance_status_idx").on(table.status),
+    index("grievance_category_idx").on(table.category),
+  ],
+);
+
+export const laundryTagRelations = relations(laundryTag, ({ one, many }) => ({
+  assignedUser: one(user, {
+    fields: [laundryTag.assignedUserId],
+    references: [user.id],
+  }),
+  assignedByUser: one(user, {
+    fields: [laundryTag.assignedByUserId],
+    references: [user.id],
+  }),
+  orders: many(laundryOrder),
+}));
+
+export const laundryScheduleRelations = relations(laundrySchedule, ({ one }) => ({
+  createdByUser: one(user, {
+    fields: [laundrySchedule.createdByUserId],
+    references: [user.id],
+  }),
+}));
+
+export const laundryOrderRelations = relations(laundryOrder, ({ one }) => ({
+  user: one(user, {
+    fields: [laundryOrder.userId],
+    references: [user.id],
+  }),
+  tag: one(laundryTag, {
+    fields: [laundryOrder.tagId],
+    references: [laundryTag.id],
+  }),
+  collectedByUser: one(user, {
+    fields: [laundryOrder.collectedByUserId],
+    references: [user.id],
+  }),
+}));
+
+export const laundryProxyRelations = relations(laundryProxy, ({ one }) => ({
+  ownerUser: one(user, {
+    fields: [laundryProxy.ownerUserId],
+    references: [user.id],
+  }),
+  proxyUser: one(user, {
+    fields: [laundryProxy.proxyUserId],
+    references: [user.id],
+  }),
+}));
+
+export const grievanceRelations = relations(grievance, ({ one }) => ({
+  user: one(user, {
+    fields: [grievance.userId],
+    references: [user.id],
+  }),
+}));

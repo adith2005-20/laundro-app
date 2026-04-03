@@ -1,10 +1,18 @@
 import { relations } from "drizzle-orm";
-import { pgTable, text, timestamp, boolean, index } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, index, pgEnum } from "drizzle-orm/pg-core";
+
+import { DEFAULT_USER_ROLE, USER_ROLES } from "../roles";
+
+export const userRoleEnum = pgEnum("user_role", USER_ROLES);
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
+  registrationNumber: text("registration_number").unique(),
+  block: text("block"),
+  roomNumber: text("room_number"),
+  role: userRoleEnum("role").notNull().default(DEFAULT_USER_ROLE),
   emailVerified: boolean("email_verified").default(false).notNull(),
   image: text("image"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
