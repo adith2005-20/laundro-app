@@ -472,13 +472,18 @@ export default function ScheduleScreen() {
                 Required CSV columns
               </Text>
               <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                `serviceDate`, `block`, `roomNumber`
+                `serviceDate`, `block`, and either `roomNumber` or `roomStart` + `roomEnd`
               </Text>
               <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
                 Supported date formats: `YYYY-MM-DD` or `DD/MM/YYYY`
               </Text>
               <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                The file must contain one month only. Example row: `2026-04-07,A,101`
+                Room ranges are expanded during import. Example with one room column:
+                `serviceDate,block,roomNumber` then `2026-04-07,A,101-301`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                Example with range columns: `serviceDate,block,roomStart,roomEnd` then
+                `2026-04-07,A,101,301`
               </Text>
             </View>
 

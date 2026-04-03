@@ -148,6 +148,58 @@ function normalizeDate(value: string) {
   throw new Error(`Invalid service date "${value}". Use YYYY-MM-DD or DD/MM/YYYY.`);
 }
 
+function buildRoomRange(startValue: string, endValue: string) {
+  const startTrimmed = startValue.trim();
+  const endTrimmed = endValue.trim();
+
+  if (!/^\d+$/.test(startTrimmed) || !/^\d+$/.test(endTrimmed)) {
+    throw new Error(
+      `Invalid room range "${startValue}" to "${endValue}". Room ranges must be numeric.`,
+    );
+  }
+
+  const start = Number(startTrimmed);
+  const end = Number(endTrimmed);
+
+  if (start > end) {
+    throw new Error(`Invalid room range "${startValue}" to "${endValue}". Start must be <= end.`);
+  }
+
+  const width = Math.max(startTrimmed.length, endTrimmed.length);
+  const rooms: string[] = [];
+
+  for (let room = start; room <= end; room += 1) {
+    rooms.push(String(room).padStart(width, "0"));
+  }
+
+  return rooms;
+}
+
+function parseRoomNumbers(rawRoom: string, rawRoomStart?: string, rawRoomEnd?: string) {
+  const roomValue = rawRoom.trim();
+  const roomStartValue = rawRoomStart?.trim() ?? "";
+  const roomEndValue = rawRoomEnd?.trim() ?? "";
+
+  if (roomStartValue || roomEndValue) {
+    if (!roomStartValue || !roomEndValue) {
+      throw new Error("CSV room range columns must include both roomStart and roomEnd.");
+    }
+
+    return buildRoomRange(roomStartValue, roomEndValue);
+  }
+
+  if (!roomValue) {
+    throw new Error("Room number is missing.");
+  }
+
+  const inlineRangeMatch = roomValue.match(/^(\d+)\s*(?:-|to|–|—)\s*(\d+)$/i);
+  if (inlineRangeMatch) {
+    return buildRoomRange(inlineRangeMatch[1], inlineRangeMatch[2]);
+  }
+
+  return [roomValue];
+}
+
 export function parseScheduleCsv(raw: string): ParsedScheduleCsv {
   const rows = parseCsvRows(raw);
   if (rows.length < 2) {
@@ -158,9 +210,23 @@ export function parseScheduleCsv(raw: string): ParsedScheduleCsv {
   const serviceDateIndex = getColumnIndex(headers, ["servicedate", "date", "day"]);
   const blockIndex = getColumnIndex(headers, ["block", "hostelblock"]);
   const roomIndex = getColumnIndex(headers, ["roomnumber", "room", "roomno", "roomnum"]);
+  const roomStartIndex = getColumnIndex(headers, [
+    "roomstart",
+    "startroom",
+    "roomfrom",
+    "fromroom",
+  ]);
+  const roomEndIndex = getColumnIndex(headers, [
+    "roomend",
+    "endroom",
+    "roomto",
+    "toroom",
+  ]);
 
-  if (serviceDateIndex === -1 || blockIndex === -1 || roomIndex === -1) {
-    throw new Error("CSV must include serviceDate/date, block, and roomNumber/room columns.");
+  if (serviceDateIndex === -1 || blockIndex === -1 || (roomIndex === -1 && roomStartIndex === -1)) {
+    throw new Error(
+      "CSV must include serviceDate/date, block, and either roomNumber/room or roomStart + roomEnd columns.",
+    );
   }
 
   const months = new Set<string>();
@@ -171,26 +237,31 @@ export function parseScheduleCsv(raw: string): ParsedScheduleCsv {
     const rawDate = row[serviceDateIndex] ?? "";
     const rawBlock = row[blockIndex] ?? "";
     const rawRoom = row[roomIndex] ?? "";
+    const rawRoomStart = roomStartIndex === -1 ? "" : row[roomStartIndex] ?? "";
+    const rawRoomEnd = roomEndIndex === -1 ? "" : row[roomEndIndex] ?? "";
 
-    if (!rawDate && !rawBlock && !rawRoom) {
+    if (!rawDate && !rawBlock && !rawRoom && !rawRoomStart && !rawRoomEnd) {
       continue;
     }
 
     const serviceDate = normalizeDate(rawDate);
     const block = rawBlock.trim().toUpperCase();
-    const roomNumber = rawRoom.trim();
 
-    if (!block || !roomNumber) {
+    if (!block) {
       throw new Error(`Row ${rowIndex + 1} is missing block or room number.`);
     }
 
     const month = serviceDate.slice(0, 7);
     months.add(month);
-    entriesByKey.set(`${serviceDate}:${block}:${roomNumber}`, {
-      serviceDate,
-      block,
-      roomNumber,
-    });
+    const roomNumbers = parseRoomNumbers(rawRoom, rawRoomStart, rawRoomEnd);
+
+    for (const roomNumber of roomNumbers) {
+      entriesByKey.set(`${serviceDate}:${block}:${roomNumber}`, {
+        serviceDate,
+        block,
+        roomNumber,
+      });
+    }
   }
 
   if (!entriesByKey.size) {
