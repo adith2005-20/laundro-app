@@ -1,25 +1,24 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import z from "zod";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system";
 
 import { AdminAccessGate } from "@/components/admin-access-gate";
-import { AdminFilterChip } from "@/components/admin-filter-chip";
 import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
 import {
-  adminWeekdayOptions,
-  buildEntriesFromRules,
-  deriveRulesFromEntries,
   formatMonthLabel,
   getCurrentAcademicYear,
   getCurrentMonthValue,
+  parseScheduleCsv,
+  type AdminScheduleEntry,
 } from "@/lib/admin-runtime";
 import { authClient } from "@/lib/auth-client";
 import { formatHumanDate } from "@/lib/app-runtime";
-import { hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
+import { hapticError, hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
 import { queryClient, trpc } from "@/utils/trpc";
 
@@ -60,13 +59,6 @@ function InputField({
   );
 }
 
-const adminScheduleRuleSchema = z.object({
-  academicYear: z.string().trim().min(1, "Academic year is required"),
-  block: z.string().trim().min(1, "Block is required"),
-  roomNumber: z.string().trim().min(1, "Room number is required"),
-  weekday: z.number().int().min(0).max(6),
-});
-
 export default function ScheduleScreen() {
   const theme = useUITheme();
   const { data: session } = authClient.useSession();
@@ -90,12 +82,8 @@ export default function ScheduleScreen() {
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
   const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
   const [month, setMonth] = useState(getCurrentMonthValue());
-  const [block, setBlock] = useState("A");
-  const [roomNumber, setRoomNumber] = useState("101");
-  const [weekday, setWeekday] = useState(1);
-  const [roomRules, setRoomRules] = useState<
-    Array<{ id: string; block: string; roomNumber: string; weekday: number }>
-  >([]);
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [uploadedEntries, setUploadedEntries] = useState<AdminScheduleEntry[]>([]);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const publishedAdminSchedule = useQuery(
     trpc.adminMonthlySchedule.queryOptions(
@@ -152,6 +140,8 @@ export default function ScheduleScreen() {
     trpc.adminSaveMonthlySchedule.mutationOptions({
       onSuccess(data) {
         setAdminMessage(`Saved ${data.entryCount} room-day entries for ${formatMonthLabel(data.month)}`);
+        setUploadedEntries([]);
+        setCsvFileName(null);
         queryClient.invalidateQueries();
       },
     }),
@@ -174,21 +164,8 @@ export default function ScheduleScreen() {
       ),
     [academicYear, demo.schedules, month],
   );
-  const previewEntries = useMemo(
-    () => buildEntriesFromRules(month, roomRules),
-    [month, roomRules],
-  );
-  const sourceAdminScheduleEntries = isLive
-    ? publishedAdminSchedule.data ?? []
-    : adminScheduleEntries;
-
-  useEffect(() => {
-    if (role !== "admin") {
-      return;
-    }
-
-    setRoomRules(deriveRulesFromEntries(sourceAdminScheduleEntries));
-  }, [role, sourceAdminScheduleEntries]);
+  const publishedEntries = isLive ? publishedAdminSchedule.data ?? [] : adminScheduleEntries;
+  const previewEntries = uploadedEntries.length ? uploadedEntries : publishedEntries;
 
   function syncCount() {
     try {
@@ -222,38 +199,49 @@ export default function ScheduleScreen() {
     }
   }
 
-  function addRoomRule() {
-    const parsed = adminScheduleRuleSchema.safeParse({
-      academicYear,
-      block,
-      roomNumber,
-      weekday,
-    });
+  async function importCsvSchedule() {
+    try {
+      hapticImpact();
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["text/csv", "text/comma-separated-values", "application/vnd.ms-excel"],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
 
-    if (!parsed.success) {
-      setAdminMessage(parsed.error.issues[0]?.message ?? "Room rule is incomplete");
-      return;
-    }
-
-    const nextRule = {
-      id: `${parsed.data.block.trim().toUpperCase()}:${parsed.data.roomNumber.trim()}:${parsed.data.weekday}`,
-      block: parsed.data.block.trim().toUpperCase(),
-      roomNumber: parsed.data.roomNumber.trim(),
-      weekday: parsed.data.weekday,
-    };
-
-    setRoomRules((current) => {
-      if (current.some((rule) => rule.id === nextRule.id)) {
-        return current;
+      if (result.canceled) {
+        return;
       }
-      return [...current, nextRule].sort((left, right) => left.id.localeCompare(right.id));
-    });
-    setAdminMessage(`Added ${nextRule.block}-${nextRule.roomNumber} to the ${adminWeekdayOptions.find((item) => item.value === nextRule.weekday)?.label} cycle`);
+
+      const asset = result.assets[0];
+      if (!asset?.uri) {
+        throw new Error("Selected file could not be read");
+      }
+
+      const raw = await FileSystem.readAsStringAsync(asset.uri);
+      const parsed = parseScheduleCsv(raw);
+
+      setMonth(parsed.month);
+      setUploadedEntries(parsed.entries);
+      setCsvFileName(asset.name ?? "schedule.csv");
+      setAdminMessage(
+        `Imported ${parsed.entries.length} schedule rows for ${formatMonthLabel(parsed.month)}`,
+      );
+      hapticSuccess();
+    } catch (error) {
+      hapticError();
+      setAdminMessage(error instanceof Error ? error.message : "CSV import failed");
+    }
+  }
+
+  function clearImportedCsv() {
+    setUploadedEntries([]);
+    setCsvFileName(null);
+    setAdminMessage("Removed the uploaded CSV preview");
   }
 
   function saveAdminSchedule() {
-    if (!roomRules.length) {
-      setAdminMessage("Add at least one room rule before saving the month");
+    if (!uploadedEntries.length) {
+      setAdminMessage("Upload a monthly CSV before saving the schedule");
       return;
     }
 
@@ -263,17 +251,19 @@ export default function ScheduleScreen() {
         const result = demo.adminSaveMonthlySchedule({
           academicYear,
           month,
-          entries: previewEntries,
+          entries: uploadedEntries,
         });
         setAdminMessage(result.message);
         hapticSuccess();
+        setUploadedEntries([]);
+        setCsvFileName(null);
         return;
       }
 
       saveMonthlySchedule.mutate({
         academicYear,
         month,
-        entries: previewEntries,
+        entries: uploadedEntries,
       });
     } catch (error) {
       setAdminMessage(error instanceof Error ? error.message : "Schedule save failed");
@@ -450,11 +440,11 @@ export default function ScheduleScreen() {
 
           <GlassPanel className="p-5" style={{ gap: 16 }}>
             <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-              Monthly room plan
+              Monthly CSV import
             </Text>
             <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-              Assign each room to a weekday and publish the whole month in one save. Students and
-              dhobi workers read directly from this schedule.
+              Upload a CSV for one month, preview the imported room-wise rows, then publish it.
+              Students and dhobi workers read directly from this schedule.
             </Text>
 
             <InputField
@@ -469,100 +459,86 @@ export default function ScheduleScreen() {
               onChangeText={setMonth}
               placeholder="2026-04"
             />
-
-            <View className="flex-row gap-3">
-              <View style={{ flex: 1 }}>
-                <InputField label="Block" value={block} onChangeText={setBlock} placeholder="A" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <InputField
-                  label="Room number"
-                  value={roomNumber}
-                  onChangeText={setRoomNumber}
-                  placeholder="101"
-                />
-              </View>
-            </View>
-
-            <View style={{ gap: 10 }}>
-              <Text style={{ color: theme.textSoft }}>Laundry day</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {adminWeekdayOptions.map((item) => (
-                  <AdminFilterChip
-                    key={item.value}
-                    label={item.label}
-                    active={weekday === item.value}
-                    onPress={() => setWeekday(item.value)}
-                  />
-                ))}
-              </View>
+            <View
+              style={{
+                borderRadius: 22,
+                borderCurve: "continuous",
+                backgroundColor: theme.panelAlt,
+                padding: 16,
+                gap: 8,
+              }}
+            >
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                Required CSV columns
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                `serviceDate`, `block`, `roomNumber`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                Supported date formats: `YYYY-MM-DD` or `DD/MM/YYYY`
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                The file must contain one month only. Example row: `2026-04-07,A,101`
+              </Text>
             </View>
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Add room schedule rule"
-              onPress={addRoomRule}
+              accessibilityLabel="Upload schedule CSV"
+              onPress={() => {
+                void importCsvSchedule();
+              }}
               style={{
                 borderRadius: 24,
                 borderCurve: "continuous",
-                backgroundColor: theme.panelAlt,
+                backgroundColor: theme.accent,
                 alignItems: "center",
                 paddingVertical: 16,
               }}
             >
-              <Text style={{ color: theme.text, fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-                Add room rule
+              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
+                Upload CSV
               </Text>
             </Pressable>
           </GlassPanel>
 
           <GlassPanel className="p-5">
             <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
-              Active room rules
+              Imported file
             </Text>
             <View style={{ gap: 10 }}>
-              {roomRules.length ? (
-                roomRules.map((rule) => (
+              {csvFileName ? (
+                <>
                   <View
-                    key={rule.id}
                     style={{
                       borderRadius: 22,
                       backgroundColor: theme.panelAlt,
                       padding: 14,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
+                      gap: 6,
                     }}
                   >
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
-                        {rule.block}-{rule.roomNumber}
-                      </Text>
-                      <Text style={{ color: theme.textSoft }}>
-                        {adminWeekdayOptions.find((item) => item.value === rule.weekday)?.label} every week
-                      </Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove ${rule.block}-${rule.roomNumber}`}
-                      onPress={() =>
-                        setRoomRules((current) => current.filter((item) => item.id !== rule.id))
-                      }
-                      style={{
-                        borderRadius: 999,
-                        backgroundColor: theme.panelBg,
-                        paddingHorizontal: 12,
-                        paddingVertical: 10,
-                      }}
-                    >
-                      <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Remove</Text>
-                    </Pressable>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{csvFileName}</Text>
+                    <Text style={{ color: theme.textSoft }}>
+                      {uploadedEntries.length} rows ready for {formatMonthLabel(month)}
+                    </Text>
                   </View>
-                ))
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear uploaded CSV"
+                    onPress={clearImportedCsv}
+                    style={{
+                      borderRadius: 20,
+                      backgroundColor: theme.panelBg,
+                      alignItems: "center",
+                      paddingVertical: 12,
+                    }}
+                  >
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Clear import</Text>
+                  </Pressable>
+                </>
               ) : (
                 <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                  Add room rules to build the month calendar.
+                  No CSV uploaded yet. Pick a monthly schedule file to preview it here.
                 </Text>
               )}
             </View>
@@ -574,7 +550,9 @@ export default function ScheduleScreen() {
                 Calendar preview
               </Text>
               <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                {formatMonthLabel(month)} with {previewEntries.length} scheduled room-day entries.
+                {csvFileName
+                  ? `${formatMonthLabel(month)} from the uploaded CSV.`
+                  : `${formatMonthLabel(month)} currently published on the system.`}
               </Text>
             </View>
             <AdminScheduleCalendar month={month} entries={previewEntries} />
@@ -585,7 +563,8 @@ export default function ScheduleScreen() {
               Publish month
             </Text>
             <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-              Saving replaces the currently published entries for this academic year and month.
+              Saving replaces the currently published entries for this academic year and month with
+              the uploaded CSV rows.
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -600,7 +579,7 @@ export default function ScheduleScreen() {
               }}
             >
               <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-                {saveMonthlySchedule.isPending ? "Saving..." : "Save month schedule"}
+                {saveMonthlySchedule.isPending ? "Saving..." : "Save uploaded month"}
               </Text>
             </Pressable>
             {adminMessage ? (

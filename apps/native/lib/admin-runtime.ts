@@ -6,11 +6,9 @@ export type AdminScheduleEntry = {
   roomNumber: string;
 };
 
-export type AdminScheduleRule = {
-  id: string;
-  block: string;
-  roomNumber: string;
-  weekday: number;
+export type ParsedScheduleCsv = {
+  entries: AdminScheduleEntry[];
+  month: string;
 };
 
 export const adminWeekdayOptions = [
@@ -59,72 +57,154 @@ export function getMonthDays(month: string) {
   return new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
 }
 
-export function buildEntriesFromRules(month: string, rules: AdminScheduleRule[]) {
-  const [year, monthIndex] = month.split("-").map(Number);
-  const dates = new Map<string, AdminScheduleEntry>();
-
-  for (const rule of rules) {
-    const totalDays = new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
-
-    for (let day = 1; day <= totalDays; day += 1) {
-      const currentDate = new Date(Date.UTC(year, monthIndex - 1, day));
-      if (currentDate.getUTCDay() !== rule.weekday) {
-        continue;
-      }
-
-      const serviceDate = currentDate.toISOString().slice(0, 10);
-      const block = rule.block.trim().toUpperCase();
-      const roomNumber = rule.roomNumber.trim();
-      const key = `${serviceDate}:${block}:${roomNumber}`;
-
-      dates.set(key, {
-        serviceDate,
-        block,
-        roomNumber,
-      });
+function sortScheduleEntries(entries: AdminScheduleEntry[]) {
+  return [...entries].sort((left, right) => {
+    if (left.block !== right.block) {
+      return left.block.localeCompare(right.block);
     }
-  }
-
-  return Array.from(dates.values()).sort((left, right) => {
     if (left.serviceDate !== right.serviceDate) {
       return left.serviceDate.localeCompare(right.serviceDate);
-    }
-    if (left.block !== right.block) {
-      return left.block.localeCompare(right.block);
-    }
-    return left.roomNumber.localeCompare(right.roomNumber);
-  });
-}
-
-export function deriveRulesFromEntries(entries: AdminScheduleEntry[]) {
-  const rules = new Map<string, AdminScheduleRule>();
-
-  for (const entry of entries) {
-    const date = new Date(`${entry.serviceDate}T00:00:00.000Z`);
-    const weekday = date.getUTCDay();
-    const block = entry.block.trim().toUpperCase();
-    const roomNumber = entry.roomNumber.trim();
-    const key = `${block}:${roomNumber}:${weekday}`;
-
-    if (!rules.has(key)) {
-      rules.set(key, {
-        id: key,
-        block,
-        roomNumber,
-        weekday,
-      });
-    }
-  }
-
-  return Array.from(rules.values()).sort((left, right) => {
-    if (left.block !== right.block) {
-      return left.block.localeCompare(right.block);
     }
     if (left.roomNumber !== right.roomNumber) {
       return left.roomNumber.localeCompare(right.roomNumber);
     }
-    return left.weekday - right.weekday;
+    return 0;
   });
+}
+
+function normalizeCsvHeader(value: string) {
+  return value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function parseCsvRows(raw: string) {
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentValue = "";
+  let inQuotes = false;
+
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    const nextChar = raw[index + 1];
+
+    if (char === "\"") {
+      if (inQuotes && nextChar === "\"") {
+        currentValue += "\"";
+        index += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (char === "," && !inQuotes) {
+      currentRow.push(currentValue.trim());
+      currentValue = "";
+      continue;
+    }
+
+    if ((char === "\n" || char === "\r") && !inQuotes) {
+      if (char === "\r" && nextChar === "\n") {
+        index += 1;
+      }
+
+      currentRow.push(currentValue.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentValue = "";
+      continue;
+    }
+
+    currentValue += char;
+  }
+
+  if (currentValue.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentValue.trim());
+    if (currentRow.some((cell) => cell.length > 0)) {
+      rows.push(currentRow);
+    }
+  }
+
+  return rows;
+}
+
+function getColumnIndex(headers: string[], aliases: string[]) {
+  return headers.findIndex((header) => aliases.includes(header));
+}
+
+function normalizeDate(value: string) {
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  const slashMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (slashMatch) {
+    const [, day, month, year] = slashMatch;
+    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  }
+
+  throw new Error(`Invalid service date "${value}". Use YYYY-MM-DD or DD/MM/YYYY.`);
+}
+
+export function parseScheduleCsv(raw: string): ParsedScheduleCsv {
+  const rows = parseCsvRows(raw);
+  if (rows.length < 2) {
+    throw new Error("CSV is empty. Add a header row and at least one schedule row.");
+  }
+
+  const headers = rows[0]?.map(normalizeCsvHeader) ?? [];
+  const serviceDateIndex = getColumnIndex(headers, ["servicedate", "date", "day"]);
+  const blockIndex = getColumnIndex(headers, ["block", "hostelblock"]);
+  const roomIndex = getColumnIndex(headers, ["roomnumber", "room", "roomno", "roomnum"]);
+
+  if (serviceDateIndex === -1 || blockIndex === -1 || roomIndex === -1) {
+    throw new Error("CSV must include serviceDate/date, block, and roomNumber/room columns.");
+  }
+
+  const months = new Set<string>();
+  const entriesByKey = new Map<string, AdminScheduleEntry>();
+
+  for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex] ?? [];
+    const rawDate = row[serviceDateIndex] ?? "";
+    const rawBlock = row[blockIndex] ?? "";
+    const rawRoom = row[roomIndex] ?? "";
+
+    if (!rawDate && !rawBlock && !rawRoom) {
+      continue;
+    }
+
+    const serviceDate = normalizeDate(rawDate);
+    const block = rawBlock.trim().toUpperCase();
+    const roomNumber = rawRoom.trim();
+
+    if (!block || !roomNumber) {
+      throw new Error(`Row ${rowIndex + 1} is missing block or room number.`);
+    }
+
+    const month = serviceDate.slice(0, 7);
+    months.add(month);
+    entriesByKey.set(`${serviceDate}:${block}:${roomNumber}`, {
+      serviceDate,
+      block,
+      roomNumber,
+    });
+  }
+
+  if (!entriesByKey.size) {
+    throw new Error("CSV has no usable schedule rows.");
+  }
+
+  if (months.size > 1) {
+    throw new Error("CSV must contain one month only. Split different months into separate files.");
+  }
+
+  return {
+    entries: sortScheduleEntries(Array.from(entriesByKey.values())),
+    month: Array.from(months)[0]!,
+  };
 }
 
 export function getCalendarCells(month: string) {
