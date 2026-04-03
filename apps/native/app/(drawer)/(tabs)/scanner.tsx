@@ -1,10 +1,15 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeType } from "expo-camera";
 import LottieView from "lottie-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
+import { AdminAccessGate } from "@/components/admin-access-gate";
+import { BarcodeInput } from "@/components/barcode-input";
+import { GlassPanel } from "@/components/glass-panel";
+import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
+import { getCurrentAcademicYear } from "@/lib/admin-runtime";
 import { authClient } from "@/lib/auth-client";
 import { hapticError, hapticImpact, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
@@ -143,6 +148,46 @@ function FeedbackOverlay({
   );
 }
 
+function AdminInputField({
+  label,
+  value,
+  onChangeText,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder: string;
+}) {
+  const theme = useUITheme();
+
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={{ color: theme.textSoft }}>{label}</Text>
+      <View
+        style={{
+          borderRadius: 22,
+          borderCurve: "continuous",
+          backgroundColor: theme.inputBg,
+          paddingHorizontal: 16,
+          paddingVertical: 14,
+        }}
+      >
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={theme.textSoft}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          style={{ color: theme.text, fontSize: 16, fontFamily: "Inter_700Bold" }}
+        />
+      </View>
+    </View>
+  );
+}
+
 export default function ScannerScreen() {
   const theme = useUITheme();
   const { data: session } = authClient.useSession();
@@ -161,14 +206,65 @@ export default function ScannerScreen() {
   const workerScan = useMutation(trpc.workerScanLaundry.mutationOptions());
   const studentCollect = useMutation(trpc.studentCollectLaundry.mutationOptions());
   const adminAssign = useMutation(trpc.adminAssignTagToStudent.mutationOptions());
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const [registrationNumber, setRegistrationNumber] = useState("");
 
-  const adminTargetRegistrationNumber = useMemo(() => {
-    if (!isLive) {
-      return demo.users.find((item) => item.role === "student")?.registrationNumber ?? null;
+  const adminUsers = useQuery(
+    trpc.adminListUsers.queryOptions(undefined, {
+      enabled: isLive && role === "admin",
+    }),
+  );
+  const adminTagInventory = useQuery(
+    trpc.adminTagInventory.queryOptions(
+      {
+        academicYear,
+      },
+      {
+        enabled: isLive && role === "admin",
+      },
+    ),
+  );
+  const normalizedRegistrationNumber = registrationNumber.trim().toUpperCase();
+  const studentRoster = isLive ? adminUsers.data ?? [] : demo.users;
+  const matchedStudent = studentRoster.find(
+    (item) =>
+      item.role === "student"
+      && item.registrationNumber?.trim().toUpperCase() === normalizedRegistrationNumber,
+  );
+  const adminInventory = useMemo(() => {
+    if (isLive) {
+      return (
+        adminTagInventory.data ?? {
+          mappedCount: 0,
+          unmappedCount: 0,
+          lostCount: 0,
+          tags: [],
+        }
+      );
     }
 
-    return (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
-  }, [demo.users, isLive, session?.user]);
+    const tags = demo.tags.filter((item) => item.academicYear === academicYear);
+    return {
+      mappedCount: tags.filter((item) => item.status === "assigned").length,
+      unmappedCount: tags.filter((item) => item.status === "unassigned").length,
+      lostCount: tags.filter((item) => item.status === "lost").length,
+      tags: tags.map((item) => {
+        const student = demo.users.find((user) => user.id === item.assignedUserId);
+        return {
+          ...item,
+          assignedStudentName: student?.name ?? null,
+          registrationNumber: student?.registrationNumber ?? null,
+          block: student?.block ?? null,
+          roomNumber: student?.roomNumber ?? null,
+        };
+      }),
+    };
+  }, [academicYear, adminTagInventory.data, demo.tags, demo.users, isLive]);
+  const unmappedTags = adminInventory.tags.filter((item) => item.status === "unassigned");
+  const mappedTags = [...adminInventory.tags]
+    .filter((item) => item.status === "assigned")
+    .sort((left, right) => (right.assignedAt ?? "").localeCompare(left.assignedAt ?? ""))
+    .slice(0, 5);
 
   useEffect(() => {
     if (!feedback) {
@@ -252,43 +348,48 @@ export default function ScannerScreen() {
   }
 
   async function executeAdminScan(tagCode: string) {
-    if (!adminTargetRegistrationNumber) {
-      throw new Error("No student target is configured for tag assignment");
+    if (!normalizedRegistrationNumber) {
+      throw new Error("Enter a student registration number before scanning");
+    }
+
+    if (!matchedStudent) {
+      throw new Error("Student not found for the entered registration number");
     }
 
     if (!isLive) {
       const data = demo.adminAssignTag({
         tagCode,
-        registrationNumber: adminTargetRegistrationNumber,
-        academicYear: "2026-27",
+        registrationNumber: normalizedRegistrationNumber,
+        academicYear,
       });
       queryClient.invalidateQueries();
       return {
         title: "Tag assigned",
         message: data.message,
-        detail: adminTargetRegistrationNumber,
+        detail: normalizedRegistrationNumber,
       };
     }
 
     const data = await adminAssign.mutateAsync({
       tagCode,
-      registrationNumber: adminTargetRegistrationNumber,
-      academicYear: "2026-27",
+      registrationNumber: normalizedRegistrationNumber,
+      academicYear,
     });
     await queryClient.invalidateQueries();
     return {
       title: "Tag assigned",
       message: `${data.tag.code} mapped successfully`,
-      detail: data.student.registrationNumber ?? data.student.name,
+      detail: data.replacedTagCode
+        ? `Replaced ${data.replacedTagCode}`
+        : data.student.registrationNumber ?? data.student.name,
     };
   }
 
-  async function handleBarcodeScanned(result: BarcodeScanningResult) {
+  async function processTagCode(tagCode: string) {
     if (scanLockRef.current || isProcessing || feedback) {
       return;
     }
 
-    const tagCode = result.data.trim().toUpperCase();
     if (!tagCode) {
       return;
     }
@@ -333,16 +434,263 @@ export default function ScannerScreen() {
     }
   }
 
+  async function handleBarcodeScanned(result: BarcodeScanningResult) {
+    const tagCode = result.data.trim().toUpperCase();
+    await processTagCode(tagCode);
+  }
+
   const headerTitle =
     role === "worker" ? "Worker scan" : role === "admin" ? "Tag assign" : "Collection scan";
   const headerDetail =
     role === "worker"
       ? "Point at bag barcode"
       : role === "admin"
-        ? adminTargetRegistrationNumber
-          ? `Target ${adminTargetRegistrationNumber}`
-          : "No target selected"
+        ? matchedStudent
+          ? `${matchedStudent.name} • ${normalizedRegistrationNumber}`
+          : "Enter registration number first"
         : "Owner or proxy";
+
+  if (role === "admin") {
+    return (
+      <AdminAccessGate role={role} title="Tag assign">
+        <ScreenShell title="Tag assign" role="admin">
+          {isLive && (adminUsers.isPending || adminTagInventory.isPending) ? (
+            <GlassPanel className="p-5">
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Loading tag inventory...</Text>
+            </GlassPanel>
+          ) : null}
+
+          {isLive && (adminUsers.error || adminTagInventory.error) ? (
+            <GlassPanel className="p-5" style={{ backgroundColor: theme.panelSoft }}>
+              <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold" }}>
+                {adminUsers.error?.message ?? adminTagInventory.error?.message ?? "Admin tools could not be loaded"}
+              </Text>
+            </GlassPanel>
+          ) : null}
+
+          <GlassPanel className="p-5" style={{ gap: 12 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              One-time mapping flow
+            </Text>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Enter a student registration number, then scan one unmapped QR or barcode tag. Each
+              student keeps one active tag per academic year.
+            </Text>
+            <AdminInputField
+              label="Academic year"
+              value={academicYear}
+              onChangeText={setAcademicYear}
+              placeholder="2026-27"
+            />
+            <AdminInputField
+              label="Student registration number"
+              value={registrationNumber}
+              onChangeText={setRegistrationNumber}
+              placeholder="22BCE1001"
+            />
+            <View
+              style={{
+                borderRadius: 22,
+                backgroundColor: matchedStudent ? theme.accentMuted : theme.panelAlt,
+                padding: 16,
+              }}
+            >
+              <Text
+                style={{
+                  color: matchedStudent ? theme.accentText : theme.text,
+                  fontFamily: "Inter_700Bold",
+                }}
+              >
+                {matchedStudent ? matchedStudent.name : "Student lookup"}
+              </Text>
+              <Text style={{ color: theme.textMuted, marginTop: 6, lineHeight: 22 }}>
+                {matchedStudent
+                  ? `${matchedStudent.block ?? "-"}-${matchedStudent.roomNumber ?? "-"} • ${matchedStudent.registrationNumber ?? "No reg"}`
+                  : "Enter a valid student registration number before scanning the physical tag."}
+              </Text>
+            </View>
+          </GlassPanel>
+
+          <GlassPanel className="p-5" style={{ gap: 16 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Scan or type the tag
+            </Text>
+            {permission?.granted ? (
+              <View
+                style={{
+                  height: 300,
+                  overflow: "hidden",
+                  borderRadius: 28,
+                  borderCurve: "continuous",
+                  backgroundColor: "#000",
+                  position: "relative",
+                }}
+              >
+                <CameraView
+                  style={{ flex: 1 }}
+                  facing="back"
+                  barcodeScannerSettings={{ barcodeTypes }}
+                  onBarcodeScanned={
+                    isProcessing || feedback || !matchedStudent ? undefined : handleBarcodeScanned
+                  }
+                />
+                <View
+                  pointerEvents="none"
+                  style={{
+                    ...StyleSheet.absoluteFillObject,
+                    justifyContent: "space-between",
+                    paddingTop: 20,
+                    paddingBottom: 24,
+                    paddingHorizontal: 20,
+                  }}
+                >
+                  <View style={{ alignItems: "center", gap: 6 }}>
+                    <View
+                      style={{
+                        borderRadius: 999,
+                        backgroundColor: "rgba(0,0,0,0.52)",
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                      }}
+                    >
+                      <Text style={{ color: "#FFFFFF", fontFamily: "Inter_700Bold", fontSize: 14 }}>
+                        {headerTitle}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: "rgba(255,255,255,0.78)",
+                        fontSize: 13,
+                        fontFamily: "Inter_600SemiBold",
+                        textAlign: "center",
+                      }}
+                    >
+                      {isProcessing ? "Checking..." : headerDetail}
+                    </Text>
+                  </View>
+
+                  <View style={{ alignItems: "center", gap: 14 }}>
+                    <ScannerFrame color={feedback?.kind === "error" ? theme.warning : theme.accent} />
+                    <Text style={{ color: "rgba(255,255,255,0.82)", fontSize: 13 }}>
+                      Center the tag inside the frame
+                    </Text>
+                  </View>
+                </View>
+
+                {feedback ? <FeedbackOverlay feedback={feedback} theme={theme} /> : null}
+              </View>
+            ) : (
+              <View
+                style={{
+                  borderRadius: 24,
+                  backgroundColor: theme.panelAlt,
+                  padding: 16,
+                  gap: 12,
+                }}
+              >
+                <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Camera optional</Text>
+                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                  You can grant camera access for live scans or type a tag manually below.
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Allow camera"
+                  onPress={() => {
+                    hapticImpact();
+                    requestPermission();
+                  }}
+                  style={{
+                    borderRadius: 20,
+                    backgroundColor: theme.accent,
+                    alignItems: "center",
+                    paddingVertical: 14,
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold" }}>Allow camera</Text>
+                </Pressable>
+              </View>
+            )}
+
+            <BarcodeInput
+              label="Manual fallback"
+              hint="Use this if the student scans from their phone or if you are testing without the camera."
+              actionLabel={adminAssign.isPending || isProcessing ? "Assigning..." : "Assign tag"}
+              onSubmit={(code) => {
+                void processTagCode(code);
+              }}
+              presets={unmappedTags.slice(0, 6).map((item) => item.code)}
+              pending={adminAssign.isPending || isProcessing}
+            />
+          </GlassPanel>
+
+          <View className="flex-row gap-3">
+            <GlassPanel className="p-4" style={{ flex: 1 }}>
+              <Text style={{ color: theme.textSoft }}>Mapped</Text>
+              <Text style={{ color: theme.text, fontSize: 30, fontFamily: "Inter_900Black", marginTop: 8 }}>
+                {adminInventory.mappedCount}
+              </Text>
+            </GlassPanel>
+            <GlassPanel className="p-4" style={{ flex: 1 }}>
+              <Text style={{ color: theme.textSoft }}>Unmapped</Text>
+              <Text style={{ color: theme.accentText, fontSize: 30, fontFamily: "Inter_900Black", marginTop: 8 }}>
+                {adminInventory.unmappedCount}
+              </Text>
+            </GlassPanel>
+            <GlassPanel className="p-4" style={{ flex: 1 }}>
+              <Text style={{ color: theme.textSoft }}>Lost</Text>
+              <Text style={{ color: theme.warning, fontSize: 30, fontFamily: "Inter_900Black", marginTop: 8 }}>
+                {adminInventory.lostCount}
+              </Text>
+            </GlassPanel>
+          </View>
+
+          <GlassPanel className="p-5">
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
+              Unmapped stock
+            </Text>
+            <View style={{ gap: 10 }}>
+              {unmappedTags.length ? (
+                unmappedTags.slice(0, 8).map((tag) => (
+                  <View key={tag.id} style={{ borderRadius: 22, backgroundColor: theme.panelAlt, padding: 14 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{tag.code}</Text>
+                    <Text style={{ color: theme.textSoft, marginTop: 4 }}>{tag.academicYear}</Text>
+                  </View>
+                ))
+              ) : (
+                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                  No unmapped tags left for this academic year.
+                </Text>
+              )}
+            </View>
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
+              Recent assignments
+            </Text>
+            <View style={{ gap: 10 }}>
+              {mappedTags.length ? (
+                mappedTags.map((tag) => (
+                  <View key={tag.id} style={{ borderRadius: 22, backgroundColor: theme.panelAlt, padding: 14 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                      {tag.code} • {tag.assignedStudentName ?? "Student"}
+                    </Text>
+                    <Text style={{ color: theme.textSoft, marginTop: 4 }}>
+                      {tag.registrationNumber ?? "No reg"} {tag.block && tag.roomNumber ? `• ${tag.block}-${tag.roomNumber}` : ""}
+                    </Text>
+                  </View>
+                ))
+              ) : (
+                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                  No mapped tags to show yet.
+                </Text>
+              )}
+            </View>
+          </GlassPanel>
+        </ScreenShell>
+      </AdminAccessGate>
+    );
+  }
 
   if (!permission) {
     return <View style={{ flex: 1, backgroundColor: "#000" }} />;

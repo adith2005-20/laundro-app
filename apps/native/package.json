@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@better-auth/expo": "catalog:",
+    "@expo-google-fonts/inter": "^0.4.2",
     "@expo/metro-runtime": "~6.1.2",
     "@expo/vector-icons": "^15.0.3",
     "@gorhom/bottom-sheet": "^5",

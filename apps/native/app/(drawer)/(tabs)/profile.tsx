@@ -2,6 +2,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 
+import { AdminAccessGate } from "@/components/admin-access-gate";
+import { AdminFilterChip } from "@/components/admin-filter-chip";
+import { AdminTicketCard } from "@/components/admin-ticket-card";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { SignIn } from "@/components/sign-in";
@@ -103,11 +106,6 @@ export default function ProfileScreen() {
   const role = liveRole ?? demo.currentUser.role;
   const isLive = !!session?.user;
 
-  const adminUsers = useQuery(
-    trpc.adminListUsers.queryOptions(undefined, {
-      enabled: isLive && role === "admin",
-    }),
-  );
   const adminGrievances = useQuery(
     trpc.adminListGrievances.queryOptions(undefined, {
       enabled: isLive && role === "admin",
@@ -122,7 +120,10 @@ export default function ProfileScreen() {
   const [category, setCategory] = useState<"general" | "missing_clothes">("general");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [adminNote, setAdminNote] = useState("");
+  const [ticketFilter, setTicketFilter] = useState<"all" | "open" | "in_progress" | "resolved">(
+    "all",
+  );
+  const [adminMessage, setAdminMessage] = useState<string | null>(null);
 
   const createGrievance = useMutation(
     trpc.studentCreateGrievance.mutationOptions({
@@ -137,7 +138,7 @@ export default function ProfileScreen() {
   const updateGrievance = useMutation(
     trpc.adminUpdateGrievanceStatus.mutationOptions({
       onSuccess() {
-        setAdminNote("");
+        setAdminMessage("Ticket updated");
         queryClient.invalidateQueries();
       },
     }),
@@ -172,6 +173,24 @@ export default function ProfileScreen() {
   function signOut() {
     authClient.signOut();
     queryClient.invalidateQueries();
+  }
+
+  function updateAdminTicket(input: {
+    grievanceId: string;
+    status: "open" | "in_progress" | "resolved";
+    adminNotes?: string;
+  }) {
+    try {
+      if (!isLive) {
+        const result = demo.adminUpdateGrievanceStatus(input);
+        setAdminMessage(result.message);
+        return;
+      }
+
+      updateGrievance.mutate(input);
+    } catch (error) {
+      setAdminMessage(error instanceof Error ? error.message : "Ticket update failed");
+    }
   }
 
   if (role === "student") {
@@ -343,7 +362,6 @@ export default function ProfileScreen() {
   }
 
   if (role === "admin") {
-    const users = isLive ? adminUsers.data ?? [] : demo.users;
     const grievances = isLive
       ? adminGrievances.data ?? []
       : demo.grievances.map((item) => ({
@@ -351,126 +369,144 @@ export default function ProfileScreen() {
           studentName: demo.users.find((user) => user.id === item.userId)?.name ?? "Student",
           registrationNumber:
             demo.users.find((user) => user.id === item.userId)?.registrationNumber ?? null,
+          block: demo.users.find((user) => user.id === item.userId)?.block ?? null,
+          roomNumber: demo.users.find((user) => user.id === item.userId)?.roomNumber ?? null,
         }));
+    const filteredGeneralTickets = grievances.filter((item) => {
+      if (item.category !== "general") {
+        return false;
+      }
+
+      if (ticketFilter === "all") {
+        return true;
+      }
+
+      return item.status === ticketFilter;
+    });
+    const missingClothesTickets = grievances.filter(
+      (item) => item.category === "missing_clothes" && item.status !== "resolved",
+    );
 
     return (
-      <ScreenShell
-        title="Users and tickets"
-        role="admin"
-      >
-        <GlassPanel className="p-5">
-          <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>Worker login</Text>
-          <Text style={{ color: ui.textMuted, lineHeight: 22 }}>
-            Any Better Auth account can sign in. The account becomes a dhobi worker only after its
-            role is set to worker. In demo mode you can switch directly to the worker persona for
-            testing without touching the backend.
-          </Text>
-        </GlassPanel>
+      <AdminAccessGate role={role} title="Tickets and admin">
+        <ScreenShell
+          title="Tickets and admin"
+          role="admin"
+        >
+          {isLive && adminGrievances.isPending ? (
+            <GlassPanel className="p-5">
+              <Text style={{ color: ui.text, fontFamily: "Inter_700Bold" }}>Loading ticket queue...</Text>
+            </GlassPanel>
+          ) : null}
 
-        <GlassPanel className="p-5">
-          <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>Users</Text>
-          <View style={{ gap: 12 }}>
-            {users.map((user) => (
-              <View key={user.id} style={{ borderRadius: 24, backgroundColor: ui.panelAlt, padding: 16 }}>
-                <Text style={{ color: ui.text, fontFamily: "Inter_700Bold" }}>{user.name}</Text>
-                <Text style={{ color: ui.textSoft, marginTop: 4 }}>{user.email}</Text>
-                <Text style={{ color: ui.textMuted, marginTop: 8 }}>
-                  {user.role}
-                  {"registrationNumber" in user && user.registrationNumber
-                    ? ` • ${user.registrationNumber}`
-                    : ""}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </GlassPanel>
-
-        <GlassPanel className="p-5" style={{ gap: 14 }}>
-          <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>Grievance queue</Text>
-          {grievances.map((item) => (
-            <View key={item.id} style={{ gap: 10, borderRadius: 24, backgroundColor: ui.panelAlt, padding: 16 }}>
-              <Text style={{ color: ui.text, fontFamily: "Inter_700Bold" }}>{item.title}</Text>
-              <Text style={{ color: ui.textSoft }}>{item.studentName}</Text>
-              <Text style={{ color: ui.textMuted, lineHeight: 22 }}>{item.description}</Text>
-              <Text style={{ color: ui.textSoft }}>
-                {item.category} • {item.status}
+          {isLive && adminGrievances.error ? (
+            <GlassPanel className="p-5" style={{ backgroundColor: ui.panelSoft }}>
+              <Text style={{ color: ui.accentText, fontFamily: "Inter_700Bold" }}>
+                {adminGrievances.error.message}
               </Text>
-              <InputField
-                label="Admin note"
-                value={adminNote}
-                onChangeText={setAdminNote}
-                placeholder="Add a quick note"
-              />
-              <View className="flex-row gap-3">
-                <Pressable
-                  onPress={() => {
-                    if (!isLive) {
-                      demo.adminUpdateGrievanceStatus({
-                        grievanceId: item.id,
-                        status: "in_progress",
-                        adminNotes: adminNote,
-                      });
-                      return;
-                    }
-                    updateGrievance.mutate({
-                      grievanceId: item.id,
-                      status: "in_progress",
-                      adminNotes: adminNote,
-                    });
-                  }}
-                  style={{ flex: 1, borderRadius: 20, backgroundColor: ui.panelSoft, paddingVertical: 12 }}
-                >
-                  <Text style={{ textAlign: "center", color: ui.accentText, fontFamily: "Inter_700Bold" }}>In progress</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    if (!isLive) {
-                      demo.adminUpdateGrievanceStatus({
-                        grievanceId: item.id,
-                        status: "resolved",
-                        adminNotes: adminNote,
-                      });
-                      return;
-                    }
-                    updateGrievance.mutate({
-                      grievanceId: item.id,
-                      status: "resolved",
-                      adminNotes: adminNote,
-                    });
-                  }}
-                  style={{ flex: 1, borderRadius: 20, backgroundColor: ui.accent, paddingVertical: 12 }}
-                >
-                  <Text style={{ textAlign: "center", color: "#FFFFFF", fontFamily: "Inter_700Bold" }}>Resolve</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))}
-        </GlassPanel>
+            </GlassPanel>
+          ) : null}
 
-        {!isLive ? (
           <GlassPanel className="p-5">
-            <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>Demo personas</Text>
-            <View style={{ gap: 10 }}>
-              {demo.users.map((user) => (
-                <Pressable
-                  key={user.id}
-                  onPress={() => demo.switchPersona(user.id)}
-                  style={{
-                    borderRadius: 24,
-                    padding: 16,
-                    backgroundColor: demo.currentUser.id === user.id ? ui.accentMuted : ui.panelAlt,
-                  }}
-                >
-                  <Text style={{ color: demo.currentUser.id === user.id ? ui.accentText : ui.text, fontFamily: "Inter_700Bold" }}>{user.name}</Text>
-                  <Text style={{ color: ui.textSoft, marginTop: 4 }}>{user.role}</Text>
-                </Pressable>
-              ))}
+            <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 12 }}>
+              Complaint control room
+            </Text>
+            <Text style={{ color: ui.textMuted, lineHeight: 22 }}>
+              Missing clothes complaints stay in a separate priority queue. General grievances can
+              be filtered by status and updated with an admin note.
+            </Text>
+            {adminMessage ? (
+              <Text style={{ color: ui.text, fontFamily: "Inter_700Bold", marginTop: 14 }}>
+                {adminMessage}
+              </Text>
+            ) : null}
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
+              Missing clothes priority
+            </Text>
+            <View style={{ gap: 12 }}>
+              {missingClothesTickets.length ? (
+                missingClothesTickets.map((item) => (
+                  <AdminTicketCard
+                    key={item.id}
+                    ticket={item}
+                    pending={updateGrievance.isPending}
+                    onUpdate={updateAdminTicket}
+                  />
+                ))
+              ) : (
+                <Text style={{ color: ui.textMuted, lineHeight: 22 }}>
+                  No open missing clothes complaints right now.
+                </Text>
+              )}
             </View>
           </GlassPanel>
-        ) : (
-          <ActionButton label="Sign out" onPress={signOut} variant="outline" />
-        )}
-      </ScreenShell>
+
+          <GlassPanel className="p-5">
+            <View style={{ gap: 12, marginBottom: 16 }}>
+              <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+                General grievances
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                <AdminFilterChip label="All" active={ticketFilter === "all"} onPress={() => setTicketFilter("all")} />
+                <AdminFilterChip label="Open" active={ticketFilter === "open"} onPress={() => setTicketFilter("open")} />
+                <AdminFilterChip
+                  label="In progress"
+                  active={ticketFilter === "in_progress"}
+                  onPress={() => setTicketFilter("in_progress")}
+                />
+                <AdminFilterChip
+                  label="Resolved"
+                  active={ticketFilter === "resolved"}
+                  onPress={() => setTicketFilter("resolved")}
+                />
+              </View>
+            </View>
+            <View style={{ gap: 12 }}>
+              {filteredGeneralTickets.length ? (
+                filteredGeneralTickets.map((item) => (
+                  <AdminTicketCard
+                    key={item.id}
+                    ticket={item}
+                    pending={updateGrievance.isPending}
+                    onUpdate={updateAdminTicket}
+                  />
+                ))
+              ) : (
+                <Text style={{ color: ui.textMuted, lineHeight: 22 }}>
+                  No general grievances match the current filter.
+                </Text>
+              )}
+            </View>
+          </GlassPanel>
+
+          {!isLive ? (
+            <GlassPanel className="p-5">
+              <Text style={{ color: ui.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>Demo personas</Text>
+              <View style={{ gap: 10 }}>
+                {demo.users.map((user) => (
+                  <Pressable
+                    key={user.id}
+                    onPress={() => demo.switchPersona(user.id)}
+                    style={{
+                      borderRadius: 24,
+                      padding: 16,
+                      backgroundColor: demo.currentUser.id === user.id ? ui.accentMuted : ui.panelAlt,
+                    }}
+                  >
+                    <Text style={{ color: demo.currentUser.id === user.id ? ui.accentText : ui.text, fontFamily: "Inter_700Bold" }}>{user.name}</Text>
+                    <Text style={{ color: ui.textSoft, marginTop: 4 }}>{user.role}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </GlassPanel>
+          ) : (
+            <ActionButton label="Sign out" onPress={signOut} variant="outline" />
+          )}
+        </ScreenShell>
+      </AdminAccessGate>
     );
   }
 

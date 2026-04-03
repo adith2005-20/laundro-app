@@ -70,6 +70,7 @@ export function BarcodeInput({
       >
         <TextInput
           ref={inputRef}
+          accessibilityLabel={`${label} input`}
           value={value}
           onChangeText={setValue}
           onSubmitEditing={() => submit(value)}
@@ -89,6 +90,8 @@ export function BarcodeInput({
       </View>
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={actionLabel}
         onPress={() => submit(value)}
         style={{
           borderRadius: 24,
@@ -116,6 +119,8 @@ export function BarcodeInput({
             {presets.map((preset) => (
               <Pressable
                 key={preset}
+                accessibilityRole="button"
+                accessibilityLabel={`Use preset tag ${preset}`}
                 onPress={() => submit(preset)}
                 style={{
                   borderRadius: 999,

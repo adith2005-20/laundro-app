@@ -1,10 +1,22 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import z from "zod";
 
+import { AdminAccessGate } from "@/components/admin-access-gate";
+import { AdminFilterChip } from "@/components/admin-filter-chip";
+import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
+import {
+  adminWeekdayOptions,
+  buildEntriesFromRules,
+  deriveRulesFromEntries,
+  formatMonthLabel,
+  getCurrentAcademicYear,
+  getCurrentMonthValue,
+} from "@/lib/admin-runtime";
 import { authClient } from "@/lib/auth-client";
 import { formatHumanDate } from "@/lib/app-runtime";
 import { hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
@@ -48,6 +60,13 @@ function InputField({
   );
 }
 
+const adminScheduleRuleSchema = z.object({
+  academicYear: z.string().trim().min(1, "Academic year is required"),
+  block: z.string().trim().min(1, "Block is required"),
+  roomNumber: z.string().trim().min(1, "Room number is required"),
+  weekday: z.number().int().min(0).max(6),
+});
+
 export default function ScheduleScreen() {
   const theme = useUITheme();
   const { data: session } = authClient.useSession();
@@ -66,18 +85,29 @@ export default function ScheduleScreen() {
       enabled: isLive && role === "student",
     }),
   );
-  const adminStats = useQuery(
-    trpc.adminDashboardStats.queryOptions(undefined, {
-      enabled: isLive && role === "admin",
-    }),
-  );
 
   const [count, setCount] = useState(0);
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
-  const [academicYear, setAcademicYear] = useState("2026-27");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const [month, setMonth] = useState(getCurrentMonthValue());
   const [block, setBlock] = useState("A");
   const [roomNumber, setRoomNumber] = useState("101");
+  const [weekday, setWeekday] = useState(1);
+  const [roomRules, setRoomRules] = useState<
+    Array<{ id: string; block: string; roomNumber: string; weekday: number }>
+  >([]);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
+  const publishedAdminSchedule = useQuery(
+    trpc.adminMonthlySchedule.queryOptions(
+      {
+        academicYear,
+        month,
+      },
+      {
+        enabled: isLive && role === "admin",
+      },
+    ),
+  );
 
   useEffect(() => {
     if (isLive && studentSummary.data?.latestOrder?.clothesCount !== undefined) {
@@ -118,10 +148,10 @@ export default function ScheduleScreen() {
     }),
   );
 
-  const createMonthlySchedule = useMutation(
-    trpc.adminCreateMonthlySchedule.mutationOptions({
+  const saveMonthlySchedule = useMutation(
+    trpc.adminSaveMonthlySchedule.mutationOptions({
       onSuccess(data) {
-        setAdminMessage(`Published ${data.length} entries for ${block}-${roomNumber}`);
+        setAdminMessage(`Saved ${data.entryCount} room-day entries for ${formatMonthLabel(data.month)}`);
         queryClient.invalidateQueries();
       },
     }),
@@ -137,6 +167,28 @@ export default function ScheduleScreen() {
         .sort((left, right) => left.serviceDate.localeCompare(right.serviceDate)),
     [demo.currentUser.block, demo.currentUser.roomNumber, demo.schedules],
   );
+  const adminScheduleEntries = useMemo(
+    () =>
+      demo.schedules.filter(
+        (item) => item.academicYear === academicYear && item.serviceDate.startsWith(month),
+      ),
+    [academicYear, demo.schedules, month],
+  );
+  const previewEntries = useMemo(
+    () => buildEntriesFromRules(month, roomRules),
+    [month, roomRules],
+  );
+  const sourceAdminScheduleEntries = isLive
+    ? publishedAdminSchedule.data ?? []
+    : adminScheduleEntries;
+
+  useEffect(() => {
+    if (role !== "admin") {
+      return;
+    }
+
+    setRoomRules(deriveRulesFromEntries(sourceAdminScheduleEntries));
+  }, [role, sourceAdminScheduleEntries]);
 
   function syncCount() {
     try {
@@ -170,34 +222,61 @@ export default function ScheduleScreen() {
     }
   }
 
-  function publishSchedule() {
+  function addRoomRule() {
+    const parsed = adminScheduleRuleSchema.safeParse({
+      academicYear,
+      block,
+      roomNumber,
+      weekday,
+    });
+
+    if (!parsed.success) {
+      setAdminMessage(parsed.error.issues[0]?.message ?? "Room rule is incomplete");
+      return;
+    }
+
+    const nextRule = {
+      id: `${parsed.data.block.trim().toUpperCase()}:${parsed.data.roomNumber.trim()}:${parsed.data.weekday}`,
+      block: parsed.data.block.trim().toUpperCase(),
+      roomNumber: parsed.data.roomNumber.trim(),
+      weekday: parsed.data.weekday,
+    };
+
+    setRoomRules((current) => {
+      if (current.some((rule) => rule.id === nextRule.id)) {
+        return current;
+      }
+      return [...current, nextRule].sort((left, right) => left.id.localeCompare(right.id));
+    });
+    setAdminMessage(`Added ${nextRule.block}-${nextRule.roomNumber} to the ${adminWeekdayOptions.find((item) => item.value === nextRule.weekday)?.label} cycle`);
+  }
+
+  function saveAdminSchedule() {
+    if (!roomRules.length) {
+      setAdminMessage("Add at least one room rule before saving the month");
+      return;
+    }
+
     try {
       hapticImpact();
       if (!isLive) {
-        const next = demo.adminPublishSchedule({
+        const result = demo.adminSaveMonthlySchedule({
           academicYear,
-          block,
-          roomNumber,
+          month,
+          entries: previewEntries,
         });
-        setAdminMessage(next.message);
+        setAdminMessage(result.message);
         hapticSuccess();
         return;
       }
 
-      createMonthlySchedule.mutate({
+      saveMonthlySchedule.mutate({
         academicYear,
-        entries: [0, 7, 14, 21].map((offset) => {
-          const date = new Date();
-          date.setDate(date.getDate() + offset);
-          return {
-            serviceDate: date.toISOString().slice(0, 10),
-            block: block.trim().toUpperCase(),
-            roomNumber: roomNumber.trim(),
-          };
-        }),
+        month,
+        entries: previewEntries,
       });
     } catch (error) {
-      setAdminMessage(error instanceof Error ? error.message : "Schedule publish failed");
+      setAdminMessage(error instanceof Error ? error.message : "Schedule save failed");
     }
   }
 
@@ -350,77 +429,186 @@ export default function ScheduleScreen() {
 
   if (role === "admin") {
     return (
-      <ScreenShell
-        title="Schedule publishing"
-        role="admin"
-      >
-        <GlassPanel className="p-5" style={{ gap: 16 }}>
-          <InputField
-            label="Academic year"
-            value={academicYear}
-            onChangeText={setAcademicYear}
-            placeholder="2026-27"
-          />
-          <View className="flex-row gap-3">
-            <View style={{ flex: 1 }}>
-              <InputField label="Block" value={block} onChangeText={setBlock} placeholder="A" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <InputField
-                label="Room number"
-                value={roomNumber}
-                onChangeText={setRoomNumber}
-                placeholder="101"
-              />
-            </View>
-          </View>
-          <Pressable
-            onPress={publishSchedule}
-            style={{
-              borderRadius: 24,
-              borderCurve: "continuous",
-              backgroundColor: theme.accent,
-              alignItems: "center",
-              paddingVertical: 16,
-            }}
-          >
-            <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-              {createMonthlySchedule.isPending ? "Publishing..." : "Publish 4-week schedule"}
+      <AdminAccessGate role={role} title="Schedule publishing">
+        <ScreenShell
+          title="Schedule publishing"
+          role="admin"
+        >
+          {isLive && publishedAdminSchedule.isPending ? (
+            <GlassPanel className="p-5">
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Loading month schedule...</Text>
+            </GlassPanel>
+          ) : null}
+
+          {isLive && publishedAdminSchedule.error ? (
+            <GlassPanel className="p-5" style={{ backgroundColor: theme.panelSoft }}>
+              <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold" }}>
+                {publishedAdminSchedule.error.message}
+              </Text>
+            </GlassPanel>
+          ) : null}
+
+          <GlassPanel className="p-5" style={{ gap: 16 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Monthly room plan
             </Text>
-          </Pressable>
-        </GlassPanel>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Assign each room to a weekday and publish the whole month in one save. Students and
+              dhobi workers read directly from this schedule.
+            </Text>
 
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Notes
-          </Text>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-            This creates four weekly entries for the given room as a simple admin-side seed. It is
-            enough to test the student home, count-sync, worker scan, and collection flow.
-          </Text>
-          {adminMessage ? <Text style={{ color: theme.text, marginTop: 16, fontFamily: "Inter_700Bold" }}>{adminMessage}</Text> : null}
-        </GlassPanel>
+            <InputField
+              label="Academic year"
+              value={academicYear}
+              onChangeText={setAcademicYear}
+              placeholder="2026-27"
+            />
+            <InputField
+              label="Month"
+              value={month}
+              onChangeText={setMonth}
+              placeholder="2026-04"
+            />
 
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Totals
-          </Text>
-          <View className="flex-row gap-3">
-            <View style={{ flex: 1, borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-              <Text style={{ color: theme.textSoft }}>Users</Text>
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black", marginTop: 8 }}>
-                {isLive ? adminStats.data?.users ?? 0 : demo.users.length}
+            <View className="flex-row gap-3">
+              <View style={{ flex: 1 }}>
+                <InputField label="Block" value={block} onChangeText={setBlock} placeholder="A" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <InputField
+                  label="Room number"
+                  value={roomNumber}
+                  onChangeText={setRoomNumber}
+                  placeholder="101"
+                />
+              </View>
+            </View>
+
+            <View style={{ gap: 10 }}>
+              <Text style={{ color: theme.textSoft }}>Laundry day</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {adminWeekdayOptions.map((item) => (
+                  <AdminFilterChip
+                    key={item.value}
+                    label={item.label}
+                    active={weekday === item.value}
+                    onPress={() => setWeekday(item.value)}
+                  />
+                ))}
+              </View>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add room schedule rule"
+              onPress={addRoomRule}
+              style={{
+                borderRadius: 24,
+                borderCurve: "continuous",
+                backgroundColor: theme.panelAlt,
+                alignItems: "center",
+                paddingVertical: 16,
+              }}
+            >
+              <Text style={{ color: theme.text, fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
+                Add room rule
+              </Text>
+            </Pressable>
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
+              Active room rules
+            </Text>
+            <View style={{ gap: 10 }}>
+              {roomRules.length ? (
+                roomRules.map((rule) => (
+                  <View
+                    key={rule.id}
+                    style={{
+                      borderRadius: 22,
+                      backgroundColor: theme.panelAlt,
+                      padding: 14,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                    }}
+                  >
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                        {rule.block}-{rule.roomNumber}
+                      </Text>
+                      <Text style={{ color: theme.textSoft }}>
+                        {adminWeekdayOptions.find((item) => item.value === rule.weekday)?.label} every week
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${rule.block}-${rule.roomNumber}`}
+                      onPress={() =>
+                        setRoomRules((current) => current.filter((item) => item.id !== rule.id))
+                      }
+                      style={{
+                        borderRadius: 999,
+                        backgroundColor: theme.panelBg,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                      }}
+                    >
+                      <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Remove</Text>
+                    </Pressable>
+                  </View>
+                ))
+              ) : (
+                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                  Add room rules to build the month calendar.
+                </Text>
+              )}
+            </View>
+          </GlassPanel>
+
+          <GlassPanel className="p-5">
+            <View style={{ gap: 8, marginBottom: 16 }}>
+              <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+                Calendar preview
+              </Text>
+              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+                {formatMonthLabel(month)} with {previewEntries.length} scheduled room-day entries.
               </Text>
             </View>
-            <View style={{ flex: 1, borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-              <Text style={{ color: theme.textSoft }}>Orders</Text>
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black", marginTop: 8 }}>
-                {isLive ? adminStats.data?.orders ?? 0 : demo.orders.length}
+            <AdminScheduleCalendar month={month} entries={previewEntries} />
+          </GlassPanel>
+
+          <GlassPanel className="p-5" style={{ gap: 14 }}>
+            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
+              Publish month
+            </Text>
+            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
+              Saving replaces the currently published entries for this academic year and month.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Save ${formatMonthLabel(month)} schedule`}
+              onPress={saveAdminSchedule}
+              style={{
+                borderRadius: 24,
+                borderCurve: "continuous",
+                backgroundColor: theme.accent,
+                alignItems: "center",
+                paddingVertical: 16,
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
+                {saveMonthlySchedule.isPending ? "Saving..." : "Save month schedule"}
               </Text>
-            </View>
-          </View>
-        </GlassPanel>
-      </ScreenShell>
+            </Pressable>
+            {adminMessage ? (
+              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{adminMessage}</Text>
+            ) : null}
+          </GlassPanel>
+        </ScreenShell>
+      </AdminAccessGate>
     );
   }
 
