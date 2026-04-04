@@ -16,6 +16,13 @@
           "cameraPermission": "Allow Laundro to scan laundry barcodes."
         }
       ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "laundry-updates",
+          "enableBackgroundRemoteNotifications": false
+        }
+      ],
       "expo-router",
       "expo-secure-store",
       "expo-web-browser"

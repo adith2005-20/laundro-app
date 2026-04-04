@@ -20,6 +20,12 @@ import {
   studentProcedure,
   workerProcedure,
 } from "../index";
+import {
+  registerPushTokenForUser,
+  sendLaundryWashedNotification,
+  unregisterPushTokenForUser,
+  validateExpoPushToken,
+} from "../notifications";
 
 const grievanceCategorySchema = z.enum(["general", "missing_clothes"]);
 const grievanceStatusSchema = z.enum(["open", "in_progress", "resolved"]);
@@ -178,6 +184,46 @@ export const appRouter = router({
       user: ctx.session.user,
     };
   }),
+  registerPushToken: protectedProcedure
+    .input(
+      z.object({
+        token: z
+          .string()
+          .trim()
+          .min(1)
+          .refine((value) => validateExpoPushToken(value), {
+            message: "Invalid Expo push token",
+          }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const device = await registerPushTokenForUser({
+        userId: ctx.session.user.id,
+        token: input.token,
+      });
+
+      return {
+        device,
+      };
+    }),
+  unregisterPushToken: protectedProcedure
+    .input(
+      z.object({
+        token: z
+          .string()
+          .trim()
+          .min(1)
+          .refine((value) => validateExpoPushToken(value), {
+            message: "Invalid Expo push token",
+          }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return unregisterPushTokenForUser({
+        userId: ctx.session.user.id,
+        token: input.token,
+      });
+    }),
   studentDashboard: studentProcedure.query(({ ctx }) => {
     return {
       message: "Student access granted",
@@ -835,13 +881,30 @@ export const appRouter = router({
             serviceDate: laundryOrder.serviceDate,
           });
 
-        return {
+        if (!washedOrder) {
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Could not update the laundry order to washed",
+          });
+        }
+
+        const result = {
           stage: "washed",
           message: "Laundry marked as washed",
           order: washedOrder,
           student: owner,
           shouldNotifyStudent: true,
         };
+
+        void sendLaundryWashedNotification({
+          userId: owner.id,
+          orderId: washedOrder.id,
+          tagCode: tagRecord.code,
+        }).catch((error) => {
+          console.error("Could not send washed-ready push notification", error);
+        });
+
+        return result;
       }
 
       if (existingOrder.status === "washed") {

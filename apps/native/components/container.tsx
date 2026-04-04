@@ -29,6 +29,7 @@ export function Container({
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="automatic"
           automaticallyAdjustContentInsets
+          showsVerticalScrollIndicator={false}
           {...scrollViewProps}
         >
           {children}

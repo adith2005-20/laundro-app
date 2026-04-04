@@ -109,7 +109,18 @@ type DemoAppContextValue = {
     registrationNumber: string;
     academicYear: string;
   }) => { message: string };
-  adminPublishSchedule: (input: { academicYear: string; block: string; roomNumber: string }) => {
+  adminReplaceLostTag: (input: {
+    newTagCode: string;
+    registrationNumber: string;
+    academicYear: string;
+    lostTagCode?: string;
+  }) => { message: string };
+  adminPublishSchedule: (input: {
+    academicYear: string;
+    block: string;
+    roomNumber: string;
+    serviceDate?: string;
+  }) => {
     message: string;
   };
   adminUpdateGrievanceStatus: (input: {
@@ -346,19 +357,106 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
 
         return { message: `${tagCode} assigned to ${student.name}` };
       },
+      adminReplaceLostTag(input) {
+        const registrationNumber = input.registrationNumber.trim().toUpperCase();
+        const newTagCode = input.newTagCode.trim().toUpperCase();
+        const student = seed.users.find(
+          (item) => item.registrationNumber === registrationNumber && item.role === "student",
+        );
+
+        if (!student) {
+          throw new Error("Student not found for that registration number");
+        }
+
+        const activeStudentTags = seed.tags.filter(
+          (item) => item.assignedUserId === student.id && item.status === "assigned",
+        );
+        const tagsToMarkLost = input.lostTagCode?.trim()
+          ? activeStudentTags.filter((item) => item.code === input.lostTagCode?.trim().toUpperCase())
+          : activeStudentTags;
+
+        if (input.lostTagCode?.trim() && !tagsToMarkLost.length) {
+          throw new Error("The selected active tag was not found for this student");
+        }
+
+        const replacementTag = seed.tags.find((item) => item.code === newTagCode);
+
+        if (
+          replacementTag?.assignedUserId &&
+          replacementTag.assignedUserId !== student.id &&
+          replacementTag.status === "assigned"
+        ) {
+          throw new Error("The replacement tag is already assigned to another student");
+        }
+
+        setSeed((current) => {
+          const nextTags = current.tags
+            .map((item) =>
+              tagsToMarkLost.some((tag) => tag.id === item.id)
+                ? {
+                    ...item,
+                    status: "lost" as const,
+                  }
+                : item,
+            )
+            .map((item) =>
+              replacementTag && item.id === replacementTag.id
+                ? {
+                    ...item,
+                    assignedUserId: student.id,
+                    status: "assigned" as const,
+                    academicYear: input.academicYear,
+                    assignedAt: nowIso(),
+                  }
+                : item,
+            );
+
+          return replacementTag
+            ? {
+                ...current,
+                tags: nextTags,
+              }
+            : {
+                ...current,
+                tags: nextTags.concat({
+                  id: `tag-${current.tags.length + 1}`,
+                  code: newTagCode,
+                  academicYear: input.academicYear,
+                  status: "assigned",
+                  assignedUserId: student.id,
+                  assignedAt: nowIso(),
+                }),
+              };
+        });
+
+        return {
+          message: tagsToMarkLost.length
+            ? `${tagsToMarkLost.map((tag) => tag.code).join(", ")} replaced with ${newTagCode}`
+            : `${newTagCode} assigned to ${student.name}`,
+        };
+      },
       adminPublishSchedule(input) {
         let message = "Schedule published";
         setSeed((current) => {
-          const base = new Date();
-          const roomEntries = [0, 7, 14, 21].map((offset, index) => ({
-            id: `schedule-generated-${current.schedules.length + index + 1}`,
-            academicYear: input.academicYear,
-            serviceDate: toIsoDate(addDays(base, offset)),
-            block: input.block.trim().toUpperCase(),
-            roomNumber: input.roomNumber.trim(),
-          }));
+          const roomEntries = input.serviceDate
+            ? [
+                {
+                  id: `schedule-generated-${current.schedules.length + 1}`,
+                  academicYear: input.academicYear,
+                  serviceDate: input.serviceDate,
+                  block: input.block.trim().toUpperCase(),
+                  roomNumber: input.roomNumber.trim(),
+                },
+              ]
+            : [0, 7, 14, 21].map((offset, index) => ({
+                id: `schedule-generated-${current.schedules.length + index + 1}`,
+                academicYear: input.academicYear,
+                serviceDate: toIsoDate(addDays(new Date(), offset)),
+                block: input.block.trim().toUpperCase(),
+                roomNumber: input.roomNumber.trim(),
+              }));
 
-          message = `Published ${roomEntries.length} room-wise slots for ${input.block}-${input.roomNumber}`;
+          message = `Published ${roomEntries.length} floor slot${roomEntries.length === 1 ? "" : "s"} for ${input.block}-${input.roomNumber}`;
           return {
             ...current,
             schedules: current.schedules.concat(
