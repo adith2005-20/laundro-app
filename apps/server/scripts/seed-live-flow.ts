@@ -1,5 +1,5 @@
 import { hashPassword } from "better-auth/crypto";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, gt, ne, notInArray } from "drizzle-orm";
 
 import { db } from "@laundro/db";
 import { account, user } from "@laundro/db/schema/auth";
@@ -229,6 +229,18 @@ async function main() {
       updatedAt: now,
     };
   });
+  const activeScheduleDates = scheduleValues.map((entry) => entry.serviceDate);
+
+  await db
+    .delete(laundrySchedule)
+    .where(
+      and(
+        eq(laundrySchedule.academicYear, academicYear),
+        eq(laundrySchedule.block, options.block),
+        eq(laundrySchedule.roomNumber, options.roomNumber),
+        notInArray(laundrySchedule.serviceDate, activeScheduleDates),
+      ),
+    );
 
   const insertedSchedules = await db
     .insert(laundrySchedule)
@@ -237,6 +249,10 @@ async function main() {
     .returning({
       id: laundrySchedule.id,
     });
+
+  await db
+    .delete(laundryOrder)
+    .where(and(eq(laundryOrder.userId, student.id), gt(laundryOrder.serviceDate, today)));
 
   const [todayOrder] = await db
     .select({
@@ -252,6 +268,7 @@ async function main() {
       .set({
         tagId,
         clothesCount: 0,
+        note: null,
         status: "scheduled",
         submittedAt: null,
         washedAt: null,
@@ -267,6 +284,7 @@ async function main() {
       tagId,
       serviceDate: today,
       clothesCount: 0,
+      note: null,
       status: "scheduled",
       submittedAt: null,
       washedAt: null,
@@ -296,7 +314,7 @@ async function main() {
         },
         worker,
         schedulesCreated: insertedSchedules.length,
-        activeScheduleDates: scheduleValues.map((entry) => entry.serviceDate),
+        activeScheduleDates,
       },
       null,
       2,

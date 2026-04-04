@@ -26,7 +26,7 @@ export const env = createEnv({
     BETTER_AUTH_URL: z.url(),
     CORS_ORIGIN: z.string().min(1),
     EXPO_ACCESS_TOKEN: z.string().min(1).optional(),
-    UPLOADTHING_TOKEN: z.string().min(1),
+    UPLOADTHING_TOKEN: z.string().min(1).optional(),
     CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
     CLOUDINARY_API_KEY: z.string().min(1).optional(),
     CLOUDINARY_API_SECRET: z.string().min(1).optional(),

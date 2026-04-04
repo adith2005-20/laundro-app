@@ -10,9 +10,11 @@ import {
   SectionHeading,
   StatusPill,
 } from "@/components/app-primitives";
+import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
+import { getCurrentAcademicYear, formatMonthLabel } from "@/lib/admin-runtime";
 import {
   formatCompactFloorLabel,
   formatFloorLabel,
@@ -197,11 +199,14 @@ export default function ScheduleScreen() {
     (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
   const [count, setCount] = useState(0);
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
-  const [academicYear, setAcademicYear] = useState("2026-27");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
   const [monthKey, setMonthKey] = useState(getCurrentMonthKey());
   const [block, setBlock] = useState("A");
-  const [roomNumber, setRoomNumber] = useState("1");
+  const [roomNumber, setRoomNumber] = useState("101");
   const [serviceDate, setServiceDate] = useState(`${getCurrentMonthKey()}-01`);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [tagCode, setTagCode] = useState("");
   const [draftEntries, setDraftEntries] = useState<Array<{ id: string; serviceDate: string; block: string; roomNumber: string }>>([]);
   const [banner, setBanner] = useState<BannerState | null>(null);
   const isValidMonthKey = /^\d{4}-\d{2}$/.test(monthKey);
@@ -217,8 +222,31 @@ export default function ScheduleScreen() {
     }),
   );
   const adminStats = useQuery(
-    trpc.adminDashboardStats.queryOptions(undefined, {
+    trpc.adminDashboardStats.queryOptions(isValidMonthKey ? { month: monthKey } : undefined, {
       enabled: isLive && role === "admin",
+    }),
+  );
+  const adminMonthSchedule = useQuery(
+    trpc.adminMonthlySchedule.queryOptions(
+      isValidMonthKey ? { academicYear, month: monthKey } : { academicYear },
+      {
+        enabled: isLive && role === "admin" && isValidMonthKey,
+      },
+    ),
+  );
+  const adminUsers = useQuery(
+    trpc.adminListUsers.queryOptions(undefined, {
+      enabled: isLive && role === "admin",
+    }),
+  );
+  const adminTagInventory = useQuery(
+    trpc.adminTagInventory.queryOptions({ academicYear }, {
+      enabled: isLive && role === "admin",
+    }),
+  );
+  const workerBoard = useQuery(
+    trpc.workerBoard.queryOptions(undefined, {
+      enabled: isLive && role === "worker",
     }),
   );
 
@@ -232,11 +260,26 @@ export default function ScheduleScreen() {
     isLive && studentSummary.data ? studentSummary.data : studentFallback.summary;
   const studentScheduleEntries =
     isLive && studentSchedule.data ? studentSchedule.data : studentFallback.schedule;
-  const adminMonthEntries = adminFallback.monthEntries;
-  const workerBoardData = workerFallback;
+  const adminMonthEntries = isLive && adminMonthSchedule.data ? adminMonthSchedule.data : adminFallback.monthEntries;
+  const adminUsersData = isLive && adminUsers.data ? adminUsers.data : adminFallback.users;
+  const adminTagInventoryData = isLive && adminTagInventory.data
+    ? adminTagInventory.data
+    : {
+        mappedCount: adminFallback.stats.assignedTags,
+        unmappedCount: adminFallback.stats.unassignedTags,
+        lostCount: adminFallback.stats.lostTags,
+        tags: adminFallback.tags,
+      };
+  const normalizedAdminTags = adminTagInventoryData.tags.map((tag) => ({
+    ...tag,
+    studentName: "assignedStudentName" in tag ? tag.assignedStudentName : tag.studentName,
+  }));
+  const workerBoardData = isLive && workerBoard.data ? workerBoard.data : workerFallback;
   const isStudentFallback = isLive && (!!studentSummary.error || !!studentSchedule.error);
-  const isAdminFallback = isLive;
-  const isWorkerFallback = isLive;
+  const isAdminFallback =
+    isLive &&
+    (!!adminStats.error || !!adminMonthSchedule.error || !!adminUsers.error || !!adminTagInventory.error);
+  const isWorkerFallback = isLive && !!workerBoard.error;
 
   useEffect(() => {
     if (!banner) {
@@ -325,6 +368,28 @@ export default function ScheduleScreen() {
       },
     }),
   );
+  const assignTag = useMutation(
+    trpc.adminAssignTagToStudent.mutationOptions({
+      onSuccess(data) {
+        setTagCode("");
+        queryClient.invalidateQueries();
+        setBanner({
+          tone: "success",
+          title: "Tag assigned",
+          detail: data.replacedTagCode
+            ? `${data.tag?.code ?? "Tag"} mapped to ${data.student.registrationNumber ?? data.student.name}. Previous tag ${data.replacedTagCode} was marked lost.`
+            : `${data.tag?.code ?? "Tag"} mapped to ${data.student.registrationNumber ?? data.student.name}.`,
+        });
+      },
+      onError(error) {
+        setBanner({
+          tone: "danger",
+          title: "Tag assignment failed",
+          detail: error.message,
+        });
+      },
+    }),
+  );
 
   function syncCount() {
     try {
@@ -351,23 +416,24 @@ export default function ScheduleScreen() {
 
   function saveProxy(registrationNumber?: string) {
     try {
+      const normalizedRegistrationNumber = registrationNumber?.trim().toUpperCase();
       hapticImpact();
       if (!isLive) {
         demo.studentSetProxy({
-          registrationNumber,
+          registrationNumber: normalizedRegistrationNumber,
         });
         hapticSuccess();
         setBanner({
           tone: "success",
-          title: registrationNumber ? "Proxy saved" : "Proxy removed",
-          detail: registrationNumber
+          title: normalizedRegistrationNumber ? "Proxy saved" : "Proxy removed",
+          detail: normalizedRegistrationNumber
             ? "Demo mode will now allow this proxy to collect."
             : "Collection access has reverted to the owner only.",
         });
         return;
       }
       setProxy.mutate({
-        registrationNumber,
+        registrationNumber: normalizedRegistrationNumber,
       });
     } catch (error) {
       setBanner({
@@ -499,6 +565,72 @@ export default function ScheduleScreen() {
         detail: error instanceof Error ? error.message : "Unable to publish the month.",
       });
     }
+  }
+
+  const studentOptions = adminUsersData.filter(
+    (user) => user.role === "student" && !!user.registrationNumber,
+  );
+  const filteredStudents = studentOptions.filter((user) => {
+    const needle = studentSearch.trim().toLowerCase();
+    if (!needle) {
+      return true;
+    }
+
+    return (
+      user.name.toLowerCase().includes(needle) ||
+      (user.registrationNumber ?? "").toLowerCase().includes(needle) ||
+      `${user.block ?? ""}${user.roomNumber ?? ""}`.toLowerCase().includes(needle)
+    );
+  });
+  const selectedStudent = studentOptions.find((user) => user.id === selectedStudentId) ?? null;
+  const selectedStudentTags = selectedStudent
+    ? normalizedAdminTags.filter(
+        (tag) => tag.assignedUserId === selectedStudent.id && tag.status === "assigned",
+      )
+    : [];
+
+  function submitTagAssignment() {
+    const normalizedTag = tagCode.trim().toUpperCase();
+    if (!selectedStudent?.registrationNumber) {
+      setBanner({
+        tone: "warning",
+        title: "Select a student first",
+        detail: "Search the roster and pick the student before assigning a laundry tag.",
+      });
+      return;
+    }
+
+    if (!normalizedTag) {
+      setBanner({
+        tone: "warning",
+        title: "Enter a tag code",
+        detail: "Scan or type the barcode printed on the laundry tag.",
+      });
+      return;
+    }
+
+    hapticImpact();
+
+    if (!isLive) {
+      const data = demo.adminAssignTag({
+        tagCode: normalizedTag,
+        registrationNumber: selectedStudent.registrationNumber,
+        academicYear,
+      });
+      setTagCode("");
+      setBanner({
+        tone: "success",
+        title: "Demo tag assigned",
+        detail: data.message,
+      });
+      return;
+    }
+
+    assignTag.mutate({
+      tagCode: normalizedTag,
+      registrationNumber: selectedStudent.registrationNumber,
+      academicYear,
+    });
   }
 
   if (role === "student") {
@@ -678,13 +810,23 @@ export default function ScheduleScreen() {
   if (role === "admin") {
     const monthEntries = adminMonthEntries;
     const floorsInMonth = new Set(monthEntries.map((entry) => formatCompactFloorLabel(entry.block, entry.roomNumber)));
+    const mappedCount = adminTagInventoryData.mappedCount ?? adminStatsData.assignedTags;
+    const unmappedCount = adminTagInventoryData.unmappedCount ?? adminStatsData.unassignedTags;
+    const lostCount = adminTagInventoryData.lostCount ?? adminStatsData.lostTags;
+    const visibleInventoryRows = selectedStudent
+      ? normalizedAdminTags.filter(
+          (tag) =>
+            tag.assignedUserId === selectedStudent.id ||
+            (tag.status === "unassigned" && tag.code.toLowerCase().includes(tagCode.trim().toLowerCase())),
+        )
+      : normalizedAdminTags;
 
     return (
       <ScreenShell
-        title="Schedule builder"
+        title="Calendar and tags"
         role="admin"
         eyebrow="Admin calendar"
-        subtitle="Compose floor slots, review the month before publishing, and keep the calendar readable for both students and dhobi staff."
+        subtitle="Publish room-wise slots and map tags from the same desk, with live roster and inventory state underneath."
       >
         {banner ? (
           <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
@@ -699,12 +841,151 @@ export default function ScheduleScreen() {
           />
         ) : null}
 
-        {isLive && adminStats.isLoading ? (
+        {isLive && !isAdminFallback && (adminStats.isLoading || adminMonthSchedule.isLoading || adminUsers.isLoading || adminTagInventory.isLoading) ? (
           <LoadingPanel
-            title="Loading month planner"
-            message="Fetching the current calendar and the latest admin metrics."
+            title="Loading admin desk"
+            message="Fetching the live calendar, roster, and tag inventory."
           />
         ) : null}
+
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
+            eyebrow="Tag desk"
+            title="Assign laundry tags"
+            detail="This writes directly to the tag mapping table so the student and worker flows use the same assignment immediately."
+          />
+          <View className="flex-row gap-3">
+            <MetricTile
+              label="Mapped"
+              value={String(mappedCount)}
+              detail="Currently assigned to students."
+              tone="success"
+              icon="checkmark-circle-outline"
+            />
+            <MetricTile
+              label="Unmapped"
+              value={String(unmappedCount)}
+              detail="Still available to assign."
+              tone="warning"
+              icon="radio-button-off-outline"
+            />
+          </View>
+          <View className="flex-row gap-3">
+            <MetricTile
+              label="Lost"
+              value={String(lostCount)}
+              detail="Previously assigned and replaced."
+              tone="danger"
+              icon="warning-outline"
+            />
+            <MetricTile
+              label="Students"
+              value={String(studentOptions.length)}
+              detail="Roster entries eligible for tag mapping."
+              tone="accent"
+              icon="school-outline"
+            />
+          </View>
+          <InputField
+            label="Search student"
+            value={studentSearch}
+            onChangeText={setStudentSearch}
+            placeholder="22BCE1098 or Adith"
+            autoCapitalize="none"
+          />
+          {selectedStudent ? (
+            <View style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16, gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_700Bold" }}>
+                    {selectedStudent.name}
+                  </Text>
+                  <Text style={{ color: theme.textMuted }}>
+                    {selectedStudent.registrationNumber} • {formatFloorLabel(selectedStudent.block, selectedStudent.roomNumber)}
+                  </Text>
+                </View>
+                <StatusPill label="Selected" tone="accent" />
+              </View>
+              {selectedStudentTags.length ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {selectedStudentTags.map((tag) => (
+                    <StatusPill key={tag.id} label={tag.code} tone="info" icon="pricetag-outline" />
+                  ))}
+                </View>
+              ) : (
+                <Text style={{ color: theme.textSoft }}>
+                  No active tag mapped yet for this student.
+                </Text>
+              )}
+            </View>
+          ) : null}
+          <View style={{ gap: 10 }}>
+            {filteredStudents.slice(0, 5).map((student) => (
+              <Pressable
+                key={student.id}
+                onPress={() => {
+                  setSelectedStudentId(student.id);
+                  setStudentSearch(student.registrationNumber ?? student.name);
+                }}
+                style={{
+                  borderRadius: 22,
+                  backgroundColor: selectedStudentId === student.id ? theme.accentMuted : theme.panelAlt,
+                  padding: 14,
+                  gap: 4,
+                }}
+              >
+                <Text style={{ color: selectedStudentId === student.id ? theme.accentText : theme.text, fontFamily: "Inter_700Bold" }}>
+                  {student.name}
+                </Text>
+                <Text style={{ color: theme.textMuted }}>
+                  {student.registrationNumber} • {formatFloorLabel(student.block, student.roomNumber)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <InputField
+            label="Tag code"
+            value={tagCode}
+            onChangeText={setTagCode}
+            placeholder="2021837001"
+            autoCapitalize="characters"
+          />
+          <ActionButton
+            label={assignTag.isPending ? "Assigning..." : "Assign tag to selected student"}
+            onPress={submitTagAssignment}
+          />
+          {visibleInventoryRows.slice(0, 4).length ? (
+            <View style={{ gap: 10 }}>
+              {visibleInventoryRows.slice(0, 4).map((tag) => (
+                <View
+                  key={tag.id}
+                  style={{
+                    borderRadius: 20,
+                    backgroundColor: theme.panelAlt,
+                    padding: 14,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{tag.code}</Text>
+                    <Text style={{ color: theme.textMuted }}>
+                      {tag.studentName
+                        ? `${tag.studentName} • ${tag.registrationNumber ?? "No reg no"}`
+                        : "Ready to be assigned"}
+                    </Text>
+                  </View>
+                  <StatusPill
+                    label={tag.status}
+                    tone={tag.status === "assigned" ? "success" : tag.status === "lost" ? "danger" : "warning"}
+                  />
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </GlassPanel>
 
         <GlassPanel className="p-5" style={{ gap: 16 }}>
           <SectionHeading
@@ -837,7 +1118,18 @@ export default function ScheduleScreen() {
           <SectionHeading
             eyebrow="Published"
             title="Live monthly calendar"
-            detail="Review what students and workers are already seeing for this month."
+            detail="This is the real month view pulled from the backend for the selected academic year and month."
+          />
+          {isValidMonthKey ? (
+            <AdminScheduleCalendar month={monthKey} entries={monthEntries} />
+          ) : null}
+          <InlineBanner
+            tone="info"
+            title={isValidMonthKey ? formatMonthLabel(monthKey) : "Invalid month"}
+            detail={isValidMonthKey
+              ? `${monthEntries.length} slot${monthEntries.length === 1 ? "" : "s"} published for ${academicYear}.`
+              : "Use YYYY-MM for the month field to load the calendar correctly."}
+            icon="calendar-outline"
           />
           {monthEntries.length ? (
             monthEntries.map((entry) => (

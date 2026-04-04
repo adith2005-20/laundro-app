@@ -35,8 +35,8 @@ export default function TabLayout() {
     admin: {
       index: { title: "Overview", icon: "stats-chart" as const },
       forum: { title: "Forum", icon: "chatbubbles" as const },
-      scanner: { title: "Assign", icon: "barcode" as const },
-      schedule: { title: "Calendar", icon: "calendar-clear" as const },
+      scanner: { title: "Scan", icon: "barcode" as const },
+      schedule: { title: "Desk", icon: "calendar-clear" as const },
       profile: { title: "Admin", icon: "shield-checkmark" as const },
     },
   }[role];

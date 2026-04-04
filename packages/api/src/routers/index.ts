@@ -251,6 +251,88 @@ export const appRouter = router({
       role: ctx.session.user.role,
     };
   }),
+  workerBoard: workerProcedure.query(async () => {
+    const today = getTodayDate();
+
+    const queue = await db
+      .select({
+        studentId: user.id,
+        studentName: user.name,
+        registrationNumber: user.registrationNumber,
+        block: laundrySchedule.block,
+        roomNumber: laundrySchedule.roomNumber,
+        serviceDate: laundrySchedule.serviceDate,
+        tagCode: laundryTag.code,
+        orderId: laundryOrder.id,
+        orderStatus: laundryOrder.status,
+        clothesCount: laundryOrder.clothesCount,
+        submittedAt: laundryOrder.submittedAt,
+        washedAt: laundryOrder.washedAt,
+        collectedAt: laundryOrder.collectedAt,
+      })
+      .from(laundrySchedule)
+      .innerJoin(
+        user,
+        and(
+          eq(user.block, laundrySchedule.block),
+          eq(user.roomNumber, laundrySchedule.roomNumber),
+          eq(user.role, "student"),
+        ),
+      )
+      .leftJoin(
+        laundryOrder,
+        and(
+          eq(laundryOrder.userId, user.id),
+          eq(laundryOrder.serviceDate, laundrySchedule.serviceDate),
+        ),
+      )
+      .leftJoin(
+        laundryTag,
+        and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
+      )
+      .where(eq(laundrySchedule.serviceDate, today))
+      .orderBy(asc(laundrySchedule.block), asc(laundrySchedule.roomNumber), asc(user.name));
+
+    const recentActivity = await db
+      .select({
+        orderId: laundryOrder.id,
+        studentName: user.name,
+        registrationNumber: user.registrationNumber,
+        tagCode: laundryTag.code,
+        status: laundryOrder.status,
+        clothesCount: laundryOrder.clothesCount,
+        serviceDate: laundryOrder.serviceDate,
+        submittedAt: laundryOrder.submittedAt,
+        washedAt: laundryOrder.washedAt,
+        collectedAt: laundryOrder.collectedAt,
+        updatedAt: laundryOrder.updatedAt,
+      })
+      .from(laundryOrder)
+      .innerJoin(user, eq(laundryOrder.userId, user.id))
+      .leftJoin(laundryTag, eq(laundryOrder.tagId, laundryTag.id))
+      .where(
+        and(
+          eq(laundryOrder.serviceDate, today),
+          or(
+            eq(laundryOrder.status, "submitted"),
+            eq(laundryOrder.status, "washed"),
+            eq(laundryOrder.status, "collected"),
+          ),
+        ),
+      )
+      .orderBy(desc(laundryOrder.updatedAt))
+      .limit(12);
+
+    return {
+      today,
+      queue: queue.map((entry) => ({
+        ...entry,
+        orderStatus: entry.orderStatus ?? "scheduled",
+        clothesCount: entry.clothesCount ?? 0,
+      })),
+      recentActivity,
+    };
+  }),
   adminDashboard: adminProcedure.query(({ ctx }) => {
     return {
       message: "Admin access granted",

@@ -163,9 +163,24 @@ export default function HomeScreen() {
       enabled: isLive && role === "admin",
     }),
   );
+  const liveAdminTagInventory = useQuery(
+    trpc.adminTagInventory.queryOptions(undefined, {
+      enabled: isLive && role === "admin",
+    }),
+  );
+  const liveAdminMonth = useQuery(
+    trpc.adminMonthlySchedule.queryOptions(undefined, {
+      enabled: isLive && role === "admin",
+    }),
+  );
   const liveAdminGrievances = useQuery(
     trpc.adminListGrievances.queryOptions(undefined, {
       enabled: isLive && role === "admin",
+    }),
+  );
+  const liveWorkerBoard = useQuery(
+    trpc.workerBoard.queryOptions(undefined, {
+      enabled: isLive && role === "worker",
     }),
   );
 
@@ -370,10 +385,11 @@ export default function HomeScreen() {
   }
 
   if (role === "worker") {
-    const queue = workerFallback.queue;
-    const recentActivity = workerFallback.recentActivity;
-    const isWorkerFallback = isLive;
-    const isLoadingWorker = false;
+    const workerBoard = isLive && liveWorkerBoard.data ? liveWorkerBoard.data : workerFallback;
+    const queue = workerBoard.queue;
+    const recentActivity = workerBoard.recentActivity;
+    const isWorkerFallback = isLive && !!liveWorkerBoard.error;
+    const isLoadingWorker = isLive && !isWorkerFallback && liveWorkerBoard.isLoading;
 
     const dueQueue = queue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
     const washQueue = queue.filter((item) => item.orderStatus === "submitted");
@@ -521,16 +537,30 @@ export default function HomeScreen() {
     ? { ...adminFallback.stats, ...liveAdminStats.data }
     : adminFallback.stats;
   const adminUsers = isLive && liveAdminUsers.data ? liveAdminUsers.data : adminFallback.users;
-  const adminTags = adminFallback.tags;
+  const adminTags = isLive && liveAdminTagInventory.data
+    ? liveAdminTagInventory.data.tags.map((tag) => ({
+        ...tag,
+        studentName: tag.assignedStudentName,
+      }))
+    : adminFallback.tags;
   const adminGrievances = isLive && liveAdminGrievances.data
     ? liveAdminGrievances.data
     : adminFallback.grievances;
-  const adminMonth = adminFallback.monthEntries;
-  const isAdminFallback = isLive;
+  const adminMonth = isLive && liveAdminMonth.data ? liveAdminMonth.data : adminFallback.monthEntries;
+  const isAdminFallback =
+    isLive &&
+    (!!liveAdminStats.error ||
+      !!liveAdminUsers.error ||
+      !!liveAdminTagInventory.error ||
+      !!liveAdminMonth.error ||
+      !!liveAdminGrievances.error);
   const isLoadingAdmin =
     isLive &&
+    !isAdminFallback &&
     (liveAdminStats.isLoading ||
       liveAdminUsers.isLoading ||
+      liveAdminTagInventory.isLoading ||
+      liveAdminMonth.isLoading ||
       liveAdminGrievances.isLoading);
 
   const openMissing = adminGrievances.filter(
