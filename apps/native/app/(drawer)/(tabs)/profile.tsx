@@ -16,16 +16,10 @@ import { SignIn } from "@/components/sign-in";
 import { SignUp } from "@/components/sign-up";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useAppTheme } from "@/contexts/app-theme-context";
-import { useDemoApp } from "@/contexts/demo-app-context";
 import { useAppNotifications } from "@/contexts/notifications-context";
 import { authClient } from "@/lib/auth-client";
 import { formatDateTime, formatFloorLabel } from "@/lib/app-runtime";
 import { useUITheme } from "@/lib/ui-theme";
-import {
-  buildAdminFallback,
-  buildStudentFallback,
-  buildWorkerFallback,
-} from "@/lib/fallback-data";
 import { queryClient, trpc } from "@/utils/trpc";
 
 type BannerState = {
@@ -192,27 +186,14 @@ function TicketCard({
 
 export default function ProfileScreen() {
   const ui = useUITheme();
-  const { data: session } = authClient.useSession();
-  const demo = useDemoApp();
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const notifications = useAppNotifications();
-  const fallbackSnapshot = {
-    currentUser: demo.currentUser,
-    users: demo.users,
-    tags: demo.tags,
-    schedules: demo.schedules,
-    racks: demo.racks,
-    orders: demo.orders,
-    proxies: demo.proxies,
-    grievances: demo.grievances,
-    notifications: demo.notifications,
-    recentScans: demo.recentScans,
-  };
   const theme = useAppTheme();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
+  const role = liveRole ?? "student";
   const isLive = !!session?.user;
-  const liveRegistrationNumber =
-    (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
 
   const adminUsers = useQuery(
     trpc.adminListUsers.queryOptions(undefined, {
@@ -229,9 +210,11 @@ export default function ProfileScreen() {
       enabled: isLive && role === "student",
     }),
   );
-  const studentFallback = buildStudentFallback(fallbackSnapshot, liveRegistrationNumber);
-  const adminFallback = buildAdminFallback(fallbackSnapshot);
-  const workerFallback = buildWorkerFallback(fallbackSnapshot);
+  const workerBoard = useQuery(
+    trpc.workerBoard.queryOptions(undefined, {
+      enabled: isLive && role === "worker",
+    }),
+  );
 
   const [generalTitle, setGeneralTitle] = useState("");
   const [generalDescription, setGeneralDescription] = useState("");
@@ -305,7 +288,7 @@ export default function ProfileScreen() {
         email: session.user.email,
         registrationNumber: (session.user as { registrationNumber?: string | null }).registrationNumber ?? null,
       }
-    : demo.currentUser;
+    : null;
 
   function submitGrievance(category: "general" | "missing_clothes", title: string, description: string) {
     try {
@@ -314,23 +297,6 @@ export default function ProfileScreen() {
         title: title.trim(),
         description: description.trim(),
       };
-
-      if (!isLive) {
-        demo.studentCreateGrievance(payload);
-        if (category === "missing_clothes") {
-          setMissingTitle("");
-          setMissingDescription("");
-        } else {
-          setGeneralTitle("");
-          setGeneralDescription("");
-        }
-        setBanner({
-          tone: "success",
-          title: category === "missing_clothes" ? "Missing-clothes case opened" : "Support request submitted",
-          detail: "This ticket is now visible in the student and admin queues.",
-        });
-        return;
-      }
 
       createGrievance.mutate(payload);
     } catch {
@@ -344,11 +310,49 @@ export default function ProfileScreen() {
     queryClient.invalidateQueries();
   }
 
+  if (isSessionPending) {
+    return (
+      <ScreenShell title="Account" role="student">
+        <LoadingPanel title="Loading account" message="Checking your session and device settings." />
+      </ScreenShell>
+    );
+  }
+
+  if (!session?.user || !currentIdentity) {
+    return (
+      <ScreenShell title="Account" role="student">
+        <GlassPanel className="p-5">
+          <View style={{ gap: 16 }}>
+            <SignIn />
+            <SignUp />
+          </View>
+        </GlassPanel>
+      </ScreenShell>
+    );
+  }
+
   if (role === "student") {
-    const grievances = isLive && studentGrievances.data
-      ? studentGrievances.data
-      : studentFallback.grievances;
-    const isStudentFallback = isLive && !!studentGrievances.error;
+    const grievances = studentGrievances.data ?? [];
+    if (studentGrievances.isLoading) {
+      return (
+        <ScreenShell title="Account" role="student">
+          <LoadingPanel title="Loading account" message="Fetching your tickets and device state." />
+        </ScreenShell>
+      );
+    }
+
+    if (studentGrievances.error) {
+      return (
+        <ScreenShell title="Account" role="student">
+          <InlineBanner
+            tone="danger"
+            title="Could not load account data"
+            detail={studentGrievances.error.message}
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
     const notificationTone = notifications.permissionStatus === "granted"
       ? notifications.mode === "push"
         ? "success"
@@ -374,29 +378,12 @@ export default function ProfileScreen() {
 
     return (
       <ScreenShell
-        title="Profile and help"
+        title="Account"
         role="student"
-        eyebrow="Student support"
-        subtitle="Your profile, your help desk, and a dedicated missing-clothes lane that does not get buried in general complaints."
+        subtitle="Account, notifications, and support."
       >
         {banner ? (
           <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
-        ) : null}
-
-        {isStudentFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample help-desk data"
-            detail="The live grievance feed is unavailable right now, so this screen is showing hardcoded sample tickets."
-            icon="alert-circle-outline"
-          />
-        ) : null}
-
-        {isLive && !isStudentFallback && studentGrievances.isLoading ? (
-          <LoadingPanel
-            title="Loading help desk"
-            message="Fetching your ticket history and support state."
-          />
         ) : null}
 
         <GlassPanel className="p-5" style={{ gap: 16 }}>
@@ -613,81 +600,41 @@ export default function ProfileScreen() {
           )}
         </GlassPanel>
 
-        {isLive ? (
-          <ActionButton label="Sign out" onPress={signOut} variant="outline" />
-        ) : (
-          <>
-            <GlassPanel className="p-5" style={{ gap: 14 }}>
-              <SectionHeading
-                eyebrow="Demo personas"
-                title="Switch test users"
-                detail="Use owner, proxy, worker, and admin personas without touching production roles."
-              />
-              <View style={{ gap: 10 }}>
-                {demo.users.map((user) => (
-                  <Pressable
-                    key={user.id}
-                    onPress={() => demo.switchPersona(user.id)}
-                    style={{
-                      borderRadius: 24,
-                      padding: 16,
-                      backgroundColor: demo.currentUser.id === user.id ? ui.accentMuted : ui.panelAlt,
-                    }}
-                  >
-                    <Text style={{ color: demo.currentUser.id === user.id ? ui.accentText : ui.text, fontFamily: "Inter_700Bold" }}>
-                      {user.name}
-                    </Text>
-                    <Text style={{ color: ui.textSoft, marginTop: 4 }}>
-                      {user.role} {user.registrationNumber ? `• ${user.registrationNumber}` : ""}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            </GlassPanel>
-
-            <GlassPanel className="p-5">
-              <SectionHeading
-                eyebrow="Auth"
-                title="Sign in"
-                detail="Demo personas cover the full flow. Use real auth below only when you want to test live role-backed data."
-              />
-              <View style={{ gap: 16, marginTop: 16 }}>
-                <SignIn />
-                <SignUp />
-              </View>
-            </GlassPanel>
-          </>
-        )}
+        <ActionButton label="Sign out" onPress={signOut} variant="outline" />
       </ScreenShell>
     );
   }
 
   if (role === "admin") {
-    const users = isLive && adminUsers.data ? adminUsers.data : adminFallback.users;
-    const grievances = isLive && adminGrievances.data
-      ? adminGrievances.data
-      : adminFallback.grievances;
-    const isAdminFallback = isLive && (!!adminUsers.error || !!adminGrievances.error);
+    const users = adminUsers.data ?? [];
+    const grievances = adminGrievances.data ?? [];
+    if (adminUsers.isLoading || adminGrievances.isLoading) {
+      return (
+        <ScreenShell title="Admin desk" role="admin">
+          <LoadingPanel title="Loading admin desk" message="Fetching users and ticket queues." />
+        </ScreenShell>
+      );
+    }
+
+    if (adminUsers.error || adminGrievances.error) {
+      return (
+        <ScreenShell title="Admin desk" role="admin">
+          <InlineBanner
+            tone="danger"
+            title="Could not load admin desk"
+            detail={adminUsers.error?.message ?? adminGrievances.error?.message ?? "Try reloading the app."}
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
+
     const missingQueue = grievances.filter((item) => item.category === "missing_clothes");
     const generalQueue = grievances.filter((item) => item.category !== "missing_clothes");
     const activeUsers = users.filter((user) => user.role === "student").length;
 
     function updateTicket(grievanceId: string, status: "in_progress" | "resolved") {
       const note = adminNotes[grievanceId]?.trim();
-
-      if (!isLive) {
-        demo.adminUpdateGrievanceStatus({
-          grievanceId,
-          status,
-          adminNotes: note,
-        });
-        setBanner({
-          tone: "success",
-          title: "Ticket updated",
-          detail: `Demo ticket moved to ${status}.`,
-        });
-        return;
-      }
 
       updateGrievance.mutate({
         grievanceId,
@@ -698,29 +645,12 @@ export default function ProfileScreen() {
 
     return (
       <ScreenShell
-        title="Users and tickets"
+        title="Admin desk"
         role="admin"
-        eyebrow="Admin desk"
-        subtitle="Roster visibility and clearer queue handling, with missing-clothes cases separated from general support."
+        subtitle="Users and live grievance queues."
       >
         {banner ? (
           <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
-        ) : null}
-
-        {isAdminFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample admin desk data"
-            detail="The live user roster or grievance queues are unavailable, so this screen is using hardcoded admin examples."
-            icon="alert-circle-outline"
-          />
-        ) : null}
-
-        {isLive && !isAdminFallback && (adminUsers.isLoading || adminGrievances.isLoading) ? (
-          <LoadingPanel
-            title="Loading admin desk"
-            message="Fetching users and live grievance queues."
-          />
         ) : null}
 
         <View className="flex-row gap-3">
@@ -862,41 +792,33 @@ export default function ProfileScreen() {
           )}
         </GlassPanel>
 
-        {isLive ? (
-          <ActionButton label="Sign out" onPress={signOut} variant="outline" />
-        ) : (
-          <GlassPanel className="p-5" style={{ gap: 14 }}>
-            <SectionHeading
-              eyebrow="Demo personas"
-              title="Switch test users"
-              detail="Stay in demo mode to hop between owner, worker, proxy, and admin without touching the database."
-            />
-            <View style={{ gap: 10 }}>
-              {demo.users.map((user) => (
-                <Pressable
-                  key={user.id}
-                  onPress={() => demo.switchPersona(user.id)}
-                  style={{
-                    borderRadius: 24,
-                    padding: 16,
-                    backgroundColor: demo.currentUser.id === user.id ? ui.accentMuted : ui.panelAlt,
-                  }}
-                >
-                  <Text style={{ color: demo.currentUser.id === user.id ? ui.accentText : ui.text, fontFamily: "Inter_700Bold" }}>
-                    {user.name}
-                  </Text>
-                  <Text style={{ color: ui.textSoft, marginTop: 4 }}>{user.role}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </GlassPanel>
-        )}
+        <ActionButton label="Sign out" onPress={signOut} variant="outline" />
       </ScreenShell>
     );
   }
 
-  const workerQueue = workerFallback.queue;
-  const isWorkerFallback = isLive;
+  const workerQueue = workerBoard.data?.queue ?? [];
+  if (workerBoard.isLoading) {
+    return (
+      <ScreenShell title="Worker account" role="worker">
+        <LoadingPanel title="Loading worker account" message="Fetching today’s live worker summary." />
+      </ScreenShell>
+    );
+  }
+
+  if (workerBoard.error) {
+    return (
+      <ScreenShell title="Worker account" role="worker">
+        <InlineBanner
+          tone="danger"
+          title="Could not load worker account"
+          detail={workerBoard.error.message}
+          icon="alert-circle-outline"
+        />
+      </ScreenShell>
+    );
+  }
+
   const readyCount = workerQueue.filter((item) => item.orderStatus === "washed").length;
   const submittedCount = workerQueue.filter((item) => item.orderStatus === "submitted").length;
 
@@ -904,20 +826,10 @@ export default function ProfileScreen() {
     <ScreenShell
       title="Worker account"
       role="worker"
-      eyebrow="Worker profile"
-      subtitle="Shift-facing account details, plus a cleaner summary of what is active today and how to recover when scanning slows down."
+      subtitle="Live shift summary."
     >
       {banner ? (
         <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
-      ) : null}
-
-      {isWorkerFallback ? (
-        <InlineBanner
-          tone="warning"
-          title="Showing sample worker summary"
-          detail="The live worker board is unavailable, so these shift metrics are using hardcoded sample queue data."
-          icon="alert-circle-outline"
-        />
       ) : null}
 
       <GlassPanel className="p-5" style={{ gap: 16 }}>
@@ -951,53 +863,25 @@ export default function ProfileScreen() {
 
       <GlassPanel className="p-5" style={{ gap: 16 }}>
         <SectionHeading
-          eyebrow="Fallbacks"
-          title="When scanning needs help"
-          detail="The scan tab now supports faster recovery, but the worker should still know the manual path."
+          eyebrow="Scanning"
+          title="Recovery"
+          detail="Use the scan tab for live bag handling."
         />
         <InlineBanner
           tone="info"
           title="Use manual entry if the camera is blocked"
-          detail="The scan screen includes a manual barcode path, a retry lane for the last failed tag, and a live session feed."
+          detail="Only use it when the camera cannot read the bag tag."
           icon="scan-outline"
         />
         <InlineBanner
           tone="accent"
           title="Check the queue before rescanning"
-          detail="If a bag already shows as washed here, another scan will not advance it and should be avoided."
+          detail="Avoid rescanning a bag that is already washed or collected."
           icon="eye-outline"
         />
       </GlassPanel>
 
-      {!isLive ? (
-        <GlassPanel className="p-5" style={{ gap: 14 }}>
-          <SectionHeading
-            eyebrow="Demo personas"
-            title="Switch test users"
-            detail="Stay in demo mode to walk the owner-worker-proxy loop without changing live roles."
-          />
-          <View style={{ gap: 10 }}>
-            {demo.users.map((user) => (
-              <Pressable
-                key={user.id}
-                onPress={() => demo.switchPersona(user.id)}
-                style={{
-                  borderRadius: 24,
-                  padding: 16,
-                  backgroundColor: demo.currentUser.id === user.id ? ui.accentMuted : ui.panelAlt,
-                }}
-              >
-                <Text style={{ color: demo.currentUser.id === user.id ? ui.accentText : ui.text, fontFamily: "Inter_700Bold" }}>
-                  {user.name}
-                </Text>
-                <Text style={{ color: ui.textSoft, marginTop: 4 }}>{user.role}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </GlassPanel>
-      ) : (
-        <ActionButton label="Sign out" onPress={signOut} variant="outline" />
-      )}
+      <ActionButton label="Sign out" onPress={signOut} variant="outline" />
     </ScreenShell>
   );
 }

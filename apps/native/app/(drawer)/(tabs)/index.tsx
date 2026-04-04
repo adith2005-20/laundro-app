@@ -12,24 +12,18 @@ import {
 import { GlassPanel } from "@/components/glass-panel";
 import { LaundryStatusHero } from "@/components/laundry-status-hero";
 import { ScreenShell } from "@/components/screen-shell";
-import { useDemoApp } from "@/contexts/demo-app-context";
+import { SignedOutState } from "@/components/signed-out-state";
 import {
   formatDateTime,
   formatCompactFloorLabel,
   formatFloorLabel,
   formatHumanDate,
-  getCurrentMonthKey,
   getLaundryStatusLabel,
   getLaundryStatusTone,
   getTodayDate,
   type LaundryStatus,
 } from "@/lib/app-runtime";
 import { authClient } from "@/lib/auth-client";
-import {
-  buildAdminFallback,
-  buildStudentFallback,
-  buildWorkerFallback,
-} from "@/lib/fallback-data";
 import { useUITheme } from "@/lib/ui-theme";
 import { trpc } from "@/utils/trpc";
 
@@ -121,28 +115,12 @@ function CycleStep({
 
 export default function HomeScreen() {
   const theme = useUITheme();
-  const { data: session } = authClient.useSession();
-  const demo = useDemoApp();
-  const fallbackSnapshot = {
-    currentUser: demo.currentUser,
-    users: demo.users,
-    tags: demo.tags,
-    schedules: demo.schedules,
-    racks: demo.racks,
-    orders: demo.orders,
-    proxies: demo.proxies,
-    grievances: demo.grievances,
-    notifications: demo.notifications,
-    recentScans: demo.recentScans,
-  };
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
+  const role = liveRole ?? "student";
   const isLive = !!session?.user;
-  const liveRegistrationNumber =
-    (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
-  const studentFallback = buildStudentFallback(fallbackSnapshot, liveRegistrationNumber);
-  const workerFallback = buildWorkerFallback(fallbackSnapshot);
-  const adminFallback = buildAdminFallback(fallbackSnapshot, getCurrentMonthKey());
 
   const liveStudentSummary = useQuery(
     trpc.studentHomeSummary.queryOptions(undefined, {
@@ -185,11 +163,49 @@ export default function HomeScreen() {
     }),
   );
 
+  if (isSessionPending) {
+    return (
+      <ScreenShell title="Laundry" role="student">
+        <LoadingPanel title="Loading account" message="Checking your session and pulling the latest laundry state." />
+      </ScreenShell>
+    );
+  }
+
+  if (!session?.user) {
+    return (
+      <ScreenShell title="Laundry" role="student">
+        <SignedOutState />
+      </ScreenShell>
+    );
+  }
+
   if (role === "student") {
-    const summary = isLive && liveStudentSummary.data ? liveStudentSummary.data : studentFallback.summary;
-    const grievances = isLive && liveStudentGrievances.data
-      ? liveStudentGrievances.data
-      : studentFallback.grievances;
+    const summary = liveStudentSummary.data;
+    const grievances = liveStudentGrievances.data ?? [];
+    const isLoadingStudent = liveStudentSummary.isLoading || liveStudentGrievances.isLoading;
+    const isStudentError = !!liveStudentSummary.error || !!liveStudentGrievances.error;
+
+    if (isLoadingStudent) {
+      return (
+        <ScreenShell title="Laundry board" role="student">
+          <LoadingPanel title="Loading your cycle" message="Fetching today’s laundry state." />
+        </ScreenShell>
+      );
+    }
+
+    if (isStudentError || !summary) {
+      return (
+        <ScreenShell title="Laundry board" role="student">
+          <InlineBanner
+            tone="danger"
+            title="Could not load laundry data"
+            detail={liveStudentSummary.error?.message ?? liveStudentGrievances.error?.message ?? "Try reloading the app."}
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
+
     const headline = summary.statusCard.headline;
     const subheadline = summary.statusCard.subheadline;
     const status = summary.statusCard.status as LaundryStatus;
@@ -205,11 +221,6 @@ export default function HomeScreen() {
     const registrationNumber = summary.profile.registrationNumber;
     const openIssues = summary.openGrievanceCount;
     const proxyName = summary.proxy?.proxyName;
-    const isStudentFallback = isLive && (!!liveStudentSummary.error || !!liveStudentGrievances.error);
-    const isLoadingStudent =
-      isLive &&
-      !isStudentFallback &&
-      (liveStudentSummary.isLoading || liveStudentGrievances.isLoading);
     const cycleGuidance = isRackReady
       ? {
           tone: "success" as const,
@@ -236,21 +247,21 @@ export default function HomeScreen() {
         : !tagCode
           ? {
               tone: "warning" as const,
-              title: "Tag mapping is still pending",
-              detail: "Your admin needs to map a laundry tag before the scan-based flow can start.",
+              title: "Tag not assigned",
+              detail: "Ask the admin to map your laundry tag.",
               icon: "pricetag-outline" as const,
             }
           : nextDate === getTodayDate()
             ? {
                 tone: "warning" as const,
-                title: "Laundry day is live today",
-                detail: "Pack your bag, update the clothes count, and hand it over before the dhobi desk gets busy.",
+                title: "Laundry is today",
+                detail: "Pack your bag and head to the dhobi counter.",
                 icon: "calendar-outline" as const,
               }
             : {
                 tone: "accent" as const,
-                title: "Cycle is lined up",
-                detail: "Your next drop is already scheduled, so this screen stays focused on readiness rather than alerts.",
+                title: "Next cycle planned",
+                detail: "Your next service date is already scheduled.",
                 icon: "sparkles-outline" as const,
               };
 
@@ -262,38 +273,8 @@ export default function HomeScreen() {
     }[status];
 
     return (
-      <ScreenShell
-        title="Laundry board"
-        role="student"
-        eyebrow="Student workspace"
-        subtitle="Track the current cycle, see updates at a glance, and know exactly when collection is unlocked."
-      >
-        {!isLive ? (
-          <InlineBanner
-            tone="info"
-            title="Demo mode"
-            detail="Persona switching stays available below while we shape the full student flow."
-            icon="flask-outline"
-          />
-        ) : null}
-
-        {isStudentFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample student data"
-            detail="Some live student endpoints are unavailable right now, so this screen is falling back to seeded app data."
-            icon="alert-circle-outline"
-          />
-        ) : null}
-
+      <ScreenShell title="Laundry board" role="student">
         <LaundryStatusHero headline={headline} subheadline={subheadline} status={status} />
-
-        {isLoadingStudent ? (
-          <LoadingPanel
-            title="Loading your cycle"
-            message="Pulling the latest schedule, proxy, and grievance data."
-          />
-        ) : null}
 
         <View className="flex-row gap-3">
           <MetricTile
@@ -428,11 +409,33 @@ export default function HomeScreen() {
   }
 
   if (role === "worker") {
-    const workerBoard = isLive && liveWorkerBoard.data ? liveWorkerBoard.data : workerFallback;
+    const workerBoard = liveWorkerBoard.data;
+    const isLoadingWorker = liveWorkerBoard.isLoading;
+    const isWorkerError = !!liveWorkerBoard.error;
+
+    if (isLoadingWorker) {
+      return (
+        <ScreenShell title="Dhobi floor" role="worker">
+          <LoadingPanel title="Loading today’s queue" message="Fetching the live worker board." />
+        </ScreenShell>
+      );
+    }
+
+    if (isWorkerError || !workerBoard) {
+      return (
+        <ScreenShell title="Dhobi floor" role="worker">
+          <InlineBanner
+            tone="danger"
+            title="Could not load worker queue"
+            detail={liveWorkerBoard.error?.message ?? "Try reloading the app."}
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
+
     const queue = workerBoard.queue;
     const recentActivity = workerBoard.recentActivity;
-    const isWorkerFallback = isLive && !!liveWorkerBoard.error;
-    const isLoadingWorker = isLive && !isWorkerFallback && liveWorkerBoard.isLoading;
 
     const dueQueue = queue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
     const washQueue = queue.filter(
@@ -452,34 +455,8 @@ export default function HomeScreen() {
       <ScreenShell
         title="Dhobi floor"
         role="worker"
-        eyebrow="Worker operations"
-        subtitle="Today’s rack, scan pressure, and the bags that still need action all in one worker-first view."
+        subtitle="Today’s live queue."
       >
-        {!isLive ? (
-          <InlineBanner
-            tone="info"
-            title="Demo board"
-            detail="Use the Scan tab to move bags through submitted and washed states, then watch the queue update here."
-            icon="flask-outline"
-          />
-        ) : null}
-
-        {isWorkerFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample worker data"
-            detail="The live worker board could not load, so this view is using hardcoded queue and scan examples."
-            icon="alert-circle-outline"
-          />
-        ) : null}
-
-        {isLoadingWorker ? (
-          <LoadingPanel
-            title="Loading today’s queue"
-            message="Pulling scheduled floors, active bags, and recent scan activity."
-          />
-        ) : null}
-
         <View className="flex-row gap-3">
           <MetricTile
             label="Due today"
@@ -542,7 +519,7 @@ export default function HomeScreen() {
               {[...dueQueue, ...washQueue, ...awaitingRackQueue, ...readyQueue].slice(0, 6).map((item) => (
                 <QueueItem
                   key={`${item.studentId}-${item.serviceDate}`}
-                  title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+                  title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
                   detail={item.tagCode
                     ? item.rackName
                       ? `${item.tagCode} • Rack ${item.rackBlock ?? "?"}-${item.rackName}`
@@ -552,14 +529,18 @@ export default function HomeScreen() {
                     item.orderStatus === "submitted" && item.washedAt
                       ? `Washed ${formatDateTime(item.washedAt)} • scan rack next`
                       : item.orderStatus === "submitted"
-                        ? `Submitted ${formatDateTime(item.submittedAt)}`
-                        : item.orderStatus === "washed"
-                          ? item.rackName
-                            ? `Ready on rack ${item.rackBlock ?? "?"}-${item.rackName}`
-                            : "Rack placement still pending"
+                      ? `Submitted ${formatDateTime(item.submittedAt)}`
+                      : item.orderStatus === "washed"
+                        ? item.rackName
+                          ? `Ready on rack ${item.rackBlock ?? "?"}-${item.rackName}`
+                          : "Rack placement still pending"
+                        : item.accessType === "open_slot"
+                          ? "Waiting for open-bag drop-off scan"
                           : "Waiting for drop-off scan"
                   }
                   status={(item.orderStatus === "washed" && !item.rackId ? "submitted" : item.orderStatus ?? "scheduled") as LaundryStatus}
+                  statusLabel={item.accessType === "open_slot" && (item.orderStatus ?? "scheduled") === "scheduled" ? "open bag" : undefined}
+                  statusTone={item.accessType === "open_slot" && (item.orderStatus ?? "scheduled") === "scheduled" ? "info" : undefined}
                 />
               ))}
               {awaitingRackQueue.length ? (
@@ -622,35 +603,54 @@ export default function HomeScreen() {
     );
   }
 
-  const adminStats = isLive && liveAdminStats.data
-    ? { ...adminFallback.stats, ...liveAdminStats.data }
-    : adminFallback.stats;
-  const adminUsers = isLive && liveAdminUsers.data ? liveAdminUsers.data : adminFallback.users;
-  const adminTags = isLive && liveAdminTagInventory.data
-    ? liveAdminTagInventory.data.tags.map((tag) => ({
-        ...tag,
-        studentName: tag.assignedStudentName,
-      }))
-    : adminFallback.tags;
-  const adminGrievances = isLive && liveAdminGrievances.data
-    ? liveAdminGrievances.data
-    : adminFallback.grievances;
-  const adminMonth = isLive && liveAdminMonth.data ? liveAdminMonth.data : adminFallback.monthEntries;
-  const isAdminFallback =
-    isLive &&
-    (!!liveAdminStats.error ||
-      !!liveAdminUsers.error ||
-      !!liveAdminTagInventory.error ||
-      !!liveAdminMonth.error ||
-      !!liveAdminGrievances.error);
+  const adminStats = liveAdminStats.data;
+  const adminUsers = liveAdminUsers.data ?? [];
+  const adminTags = (liveAdminTagInventory.data?.tags ?? []).map((tag) => ({
+    ...tag,
+    studentName: tag.assignedStudentName,
+  }));
+  const adminGrievances = liveAdminGrievances.data ?? [];
+  const adminMonth = liveAdminMonth.data ?? [];
+  const isAdminError =
+    !!liveAdminStats.error ||
+    !!liveAdminUsers.error ||
+    !!liveAdminTagInventory.error ||
+    !!liveAdminMonth.error ||
+    !!liveAdminGrievances.error;
   const isLoadingAdmin =
-    isLive &&
-    !isAdminFallback &&
-    (liveAdminStats.isLoading ||
-      liveAdminUsers.isLoading ||
-      liveAdminTagInventory.isLoading ||
-      liveAdminMonth.isLoading ||
-      liveAdminGrievances.isLoading);
+    liveAdminStats.isLoading ||
+    liveAdminUsers.isLoading ||
+    liveAdminTagInventory.isLoading ||
+    liveAdminMonth.isLoading ||
+    liveAdminGrievances.isLoading;
+
+  if (isLoadingAdmin) {
+    return (
+      <ScreenShell title="Ops overview" role="admin">
+        <LoadingPanel title="Loading admin metrics" message="Fetching live dashboard data." />
+      </ScreenShell>
+    );
+  }
+
+  if (isAdminError || !adminStats) {
+    return (
+      <ScreenShell title="Ops overview" role="admin">
+        <InlineBanner
+          tone="danger"
+          title="Could not load admin data"
+          detail={
+            liveAdminStats.error?.message ??
+            liveAdminUsers.error?.message ??
+            liveAdminTagInventory.error?.message ??
+            liveAdminMonth.error?.message ??
+            liveAdminGrievances.error?.message ??
+            "Try reloading the app."
+          }
+          icon="alert-circle-outline"
+        />
+      </ScreenShell>
+    );
+  }
 
   const openMissing = adminGrievances.filter(
     (item) => item.category === "missing_clothes" && item.status !== "resolved",
@@ -664,45 +664,19 @@ export default function HomeScreen() {
     <ScreenShell
       title="Ops overview"
       role="admin"
-      eyebrow="Admin control"
-      subtitle="See adoption, token health, today’s throughput, and the queues that still need attention before the day closes."
+      subtitle="Live operations at a glance."
     >
-      {!isLive ? (
-        <InlineBanner
-          tone="info"
-          title="Demo dashboard"
-          detail="This view uses seeded users, tags, schedules, and grievances so you can shape the admin experience before the backend is fully live."
-          icon="flask-outline"
-        />
-      ) : null}
-
-      {isAdminFallback ? (
-        <InlineBanner
-          tone="warning"
-          title="Showing sample admin data"
-          detail="Some admin endpoints are missing or unavailable, so overview cards are using hardcoded fallback values where needed."
-          icon="alert-circle-outline"
-        />
-      ) : null}
-
-      {isLoadingAdmin ? (
-        <LoadingPanel
-          title="Loading admin metrics"
-          message="Pulling users, tag health, grievances, and schedule activity."
-        />
-      ) : null}
-
       <View className="flex-row gap-3">
         <MetricTile
           label="Students"
-          value={String(adminStats.students ?? adminUsers.filter((item) => item.role === "student").length)}
+          value={String(adminStats.totalStudents)}
           detail="Current student accounts that can be mapped to tags."
           tone="accent"
           icon="school-outline"
         />
         <MetricTile
           label="Assigned tags"
-          value={String(adminStats.assignedTags ?? adminTags.filter((item) => item.status === "assigned").length)}
+          value={String(adminStats.mappedTags)}
           detail="Active tags already mapped and ready for dhobi use."
           tone="success"
           icon="pricetag-outline"
@@ -735,7 +709,7 @@ export default function HomeScreen() {
         <View className="flex-row gap-3">
           <MetricTile
             label="Unassigned"
-            value={String(adminStats.unassignedTags ?? adminTags.filter((item) => item.status === "unassigned").length)}
+            value={String(adminStats.unmappedTags)}
             tone="warning"
             icon="radio-button-off-outline"
           />
@@ -767,34 +741,34 @@ export default function HomeScreen() {
         <SectionHeading
           eyebrow="Today"
           title="Laundry pulse"
-          detail="A denser snapshot of today’s schedule load and how far it has moved."
+          detail="Submission activity from the live backend."
         />
         <View className="flex-row gap-3">
           <MetricTile
-            label="Floors live today"
-            value={String(adminStats.todaySchedules ?? demo.schedules.filter((item) => item.serviceDate === getTodayDate()).length)}
+            label="Submitted today"
+            value={String(adminStats.submissionsToday)}
             tone="accent"
-            icon="today-outline"
+            icon="download-outline"
           />
           <MetricTile
-            label="Washed today"
-            value={String(adminStats.todayWashed ?? demo.orders.filter((item) => item.serviceDate === getTodayDate() && item.status === "washed").length)}
-            tone="success"
-            icon="shirt-outline"
+            label="This week"
+            value={String(adminStats.submissionsThisWeek)}
+            tone="info"
+            icon="calendar-outline"
           />
         </View>
         <View className="flex-row gap-3">
           <MetricTile
-            label="Submitted today"
-            value={String(adminStats.todaySubmitted ?? demo.orders.filter((item) => item.serviceDate === getTodayDate() && item.status === "submitted").length)}
-            tone="info"
-            icon="download-outline"
+            label="Open complaints"
+            value={String(adminStats.openComplaints)}
+            tone="warning"
+            icon="chatbubble-ellipses-outline"
           />
           <MetricTile
-            label="Collected today"
-            value={String(adminStats.todayCollected ?? demo.orders.filter((item) => item.serviceDate === getTodayDate() && item.status === "collected").length)}
-            tone="warning"
-            icon="scan-outline"
+            label="Missing clothes"
+            value={String(adminStats.missingClothesOpen)}
+            tone="danger"
+            icon="alert-circle-outline"
           />
         </View>
       </GlassPanel>

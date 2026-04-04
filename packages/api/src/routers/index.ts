@@ -6,6 +6,8 @@ import {
   forumReply,
   grievance,
   laundryOrder,
+  laundryOpenSlot,
+  laundryOpenSlotBooking,
   laundryProxy,
   laundryRack,
   laundrySchedule,
@@ -39,6 +41,7 @@ const laundryOrderWithRackSelect = {
   serviceDate: laundryOrder.serviceDate,
   clothesCount: laundryOrder.clothesCount,
   note: laundryOrder.note,
+  source: laundryOrder.source,
   status: laundryOrder.status,
   submittedAt: laundryOrder.submittedAt,
   washedAt: laundryOrder.washedAt,
@@ -277,6 +280,131 @@ async function getLatestProcessingOrderForUser(userId: string) {
   return order ?? null;
 }
 
+async function getActiveOpenSlotBookingForUser(userId: string) {
+  const [booking] = await db
+    .select({
+      id: laundryOpenSlotBooking.id,
+      slotId: laundryOpenSlotBooking.slotId,
+      serviceDate: laundryOpenSlotBooking.serviceDate,
+      status: laundryOpenSlotBooking.status,
+      academicYear: laundryOpenSlot.academicYear,
+      capacity: laundryOpenSlot.capacity,
+    })
+    .from(laundryOpenSlotBooking)
+    .innerJoin(laundryOpenSlot, eq(laundryOpenSlotBooking.slotId, laundryOpenSlot.id))
+    .where(
+      and(
+        eq(laundryOpenSlotBooking.userId, userId),
+        eq(laundryOpenSlotBooking.status, "booked"),
+        gte(laundryOpenSlotBooking.serviceDate, getTodayDate()),
+      ),
+    )
+    .orderBy(asc(laundryOpenSlotBooking.serviceDate))
+    .limit(1);
+
+  return booking ?? null;
+}
+
+async function getLaundryAccessForDate(
+  profile: Awaited<ReturnType<typeof getUserProfile>>,
+  userId: string,
+  serviceDate: string,
+) {
+  let regularSchedule: {
+    id: string;
+    serviceDate: string;
+    academicYear: string;
+  } | null = null;
+
+  if (profile.block && profile.roomNumber) {
+    const [todaySchedule] = await db
+      .select({
+        id: laundrySchedule.id,
+        serviceDate: laundrySchedule.serviceDate,
+        academicYear: laundrySchedule.academicYear,
+      })
+      .from(laundrySchedule)
+      .where(
+        and(
+          eq(laundrySchedule.serviceDate, serviceDate),
+          eq(laundrySchedule.block, profile.block),
+          eq(laundrySchedule.roomNumber, profile.roomNumber),
+        ),
+      )
+      .limit(1);
+
+    regularSchedule = todaySchedule ?? null;
+  }
+
+  if (regularSchedule) {
+    return {
+      source: "scheduled" as const,
+      serviceDate: regularSchedule.serviceDate,
+      academicYear: regularSchedule.academicYear,
+      regularScheduleId: regularSchedule.id,
+      openSlotBookingId: null,
+    };
+  }
+
+  const [openBooking] = await db
+    .select({
+      id: laundryOpenSlotBooking.id,
+      slotId: laundryOpenSlotBooking.slotId,
+      serviceDate: laundryOpenSlotBooking.serviceDate,
+      status: laundryOpenSlotBooking.status,
+      academicYear: laundryOpenSlot.academicYear,
+    })
+    .from(laundryOpenSlotBooking)
+    .innerJoin(laundryOpenSlot, eq(laundryOpenSlotBooking.slotId, laundryOpenSlot.id))
+    .where(
+      and(
+        eq(laundryOpenSlotBooking.userId, userId),
+        eq(laundryOpenSlotBooking.serviceDate, serviceDate),
+        inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+      ),
+    )
+    .limit(1);
+
+  if (!openBooking) {
+    return null;
+  }
+
+  return {
+    source: "open_slot" as const,
+    serviceDate: openBooking.serviceDate,
+    academicYear: openBooking.academicYear,
+    regularScheduleId: null,
+    openSlotBookingId: openBooking.id,
+  };
+}
+
+async function getNextLaundryTargetForUser(
+  profile: Awaited<ReturnType<typeof getUserProfile>>,
+  userId: string,
+) {
+  const openSlotBooking = await getActiveOpenSlotBookingForUser(userId);
+  if (openSlotBooking) {
+    return {
+      serviceDate: openSlotBooking.serviceDate,
+      source: "open_slot" as const,
+      openSlotBookingId: openSlotBooking.id,
+      academicYear: openSlotBooking.academicYear,
+    };
+  }
+
+  const nextSchedule = await getNextScheduleForUser(profile);
+  if (!nextSchedule) {
+    return null;
+  }
+
+  return {
+    serviceDate: nextSchedule.serviceDate,
+    source: "scheduled" as const,
+    openSlotBookingId: null,
+    academicYear: nextSchedule.academicYear,
+  };
+}
+
 function getScheduleCopy(serviceDate: string | null) {
   if (!serviceDate) {
     return {
@@ -307,6 +435,62 @@ function getScheduleCopy(serviceDate: string | null) {
   return {
     headline: `Your laundry is in ${dayDiff} days`,
     subheadline: "Use the counter below to track how many clothes are going in.",
+  };
+}
+
+function getStudentStatusCard({
+  nextSchedule,
+  latestOrder,
+  openSlotBooking,
+}: {
+  nextSchedule: Awaited<ReturnType<typeof getNextScheduleForUser>>;
+  latestOrder: Awaited<ReturnType<typeof getLatestOrderForUser>>;
+  openSlotBooking: Awaited<ReturnType<typeof getActiveOpenSlotBookingForUser>>;
+}) {
+  if (latestOrder?.status === "submitted") {
+    if (latestOrder.washedAt && !latestOrder.rackId) {
+      return {
+        headline: "Laundry is washed",
+        subheadline: "The worker is placing it on a rack before collection opens.",
+        status: "submitted" as const,
+      };
+    }
+
+    return {
+      headline: "Laundry submitted",
+      subheadline: "Your bag is with the dhobi. The next scan will mark it washed.",
+      status: latestOrder.status,
+    };
+  }
+
+  if (latestOrder?.status === "washed") {
+    const rackLabel = latestOrder.rackId ? formatRackLabel(latestOrder) : null;
+
+    return {
+      headline: rackLabel ? "Laundry is ready" : "Laundry is washed",
+      subheadline: rackLabel
+        ? `Your clothes are ready on rack ${rackLabel}. Scan the tag once at collection.`
+        : "Your clothes are washed. The worker is placing them on a rack now.",
+      status: rackLabel ? latestOrder.status : ("submitted" as const),
+    };
+  }
+
+  if (openSlotBooking) {
+    const isToday = openSlotBooking.serviceDate === getTodayDate();
+    return {
+      headline: isToday ? "Open bag booked for today" : "Open bag booked",
+      subheadline: isToday
+        ? "Your catch-up slot is reserved. Head to the dhobi and get the tag scanned."
+        : `Your extra slot is reserved for ${openSlotBooking.serviceDate}.`,
+      status: latestOrder?.status ?? "scheduled",
+    };
+  }
+
+  const scheduleCopy = getScheduleCopy(nextSchedule?.serviceDate ?? null);
+
+  return {
+    ...scheduleCopy,
+    status: latestOrder?.status ?? "scheduled",
   };
 }
 
@@ -380,50 +564,133 @@ export const appRouter = router({
   workerBoard: workerProcedure.query(async () => {
     const today = getTodayDate();
 
-    const queue = await db
-      .select({
-        studentId: user.id,
-        studentName: user.name,
-        registrationNumber: user.registrationNumber,
-        block: laundrySchedule.block,
-        roomNumber: laundrySchedule.roomNumber,
-        serviceDate: laundrySchedule.serviceDate,
-        tagCode: laundryTag.code,
-        orderId: laundryOrder.id,
-        orderStatus: laundryOrder.status,
-        clothesCount: laundryOrder.clothesCount,
-        submittedAt: laundryOrder.submittedAt,
-        washedAt: laundryOrder.washedAt,
-        rackId: laundryOrder.rackId,
-        rackPlacedAt: laundryOrder.rackPlacedAt,
-        collectedAt: laundryOrder.collectedAt,
-        rackName: laundryRack.name,
-        rackBlock: laundryRack.block,
-        rackQrCode: laundryRack.qrCode,
-      })
-      .from(laundrySchedule)
-      .innerJoin(
-        user,
-        and(
-          eq(user.block, laundrySchedule.block),
-          eq(user.roomNumber, laundrySchedule.roomNumber),
-          eq(user.role, "student"),
-        ),
-      )
-      .leftJoin(
-        laundryOrder,
-        and(
-          eq(laundryOrder.userId, user.id),
-          eq(laundryOrder.serviceDate, laundrySchedule.serviceDate),
-        ),
-      )
-      .leftJoin(
-        laundryTag,
-        and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
-      )
-      .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
-      .where(eq(laundrySchedule.serviceDate, today))
-      .orderBy(asc(laundrySchedule.block), asc(laundrySchedule.roomNumber), asc(user.name));
+    const [scheduledQueue, openSlotQueue] = await Promise.all([
+      db
+        .select({
+          studentId: user.id,
+          studentName: user.name,
+          registrationNumber: user.registrationNumber,
+          block: laundrySchedule.block,
+          roomNumber: laundrySchedule.roomNumber,
+          serviceDate: laundrySchedule.serviceDate,
+          tagCode: laundryTag.code,
+          orderId: laundryOrder.id,
+          orderStatus: laundryOrder.status,
+          clothesCount: laundryOrder.clothesCount,
+          submittedAt: laundryOrder.submittedAt,
+          washedAt: laundryOrder.washedAt,
+          rackId: laundryOrder.rackId,
+          rackPlacedAt: laundryOrder.rackPlacedAt,
+          collectedAt: laundryOrder.collectedAt,
+          rackName: laundryRack.name,
+          rackBlock: laundryRack.block,
+          rackQrCode: laundryRack.qrCode,
+        })
+        .from(laundrySchedule)
+        .innerJoin(
+          user,
+          and(
+            eq(user.block, laundrySchedule.block),
+            eq(user.roomNumber, laundrySchedule.roomNumber),
+            eq(user.role, "student"),
+          ),
+        )
+        .leftJoin(
+          laundryOrder,
+          and(
+            eq(laundryOrder.userId, user.id),
+            eq(laundryOrder.serviceDate, laundrySchedule.serviceDate),
+          ),
+        )
+        .leftJoin(
+          laundryTag,
+          and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
+        )
+        .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
+        .where(eq(laundrySchedule.serviceDate, today))
+        .orderBy(asc(laundrySchedule.block), asc(laundrySchedule.roomNumber), asc(user.name)),
+      db
+        .select({
+          studentId: user.id,
+          studentName: user.name,
+          registrationNumber: user.registrationNumber,
+          block: user.block,
+          roomNumber: user.roomNumber,
+          serviceDate: laundryOpenSlotBooking.serviceDate,
+          tagCode: laundryTag.code,
+          orderId: laundryOrder.id,
+          orderStatus: laundryOrder.status,
+          clothesCount: laundryOrder.clothesCount,
+          submittedAt: laundryOrder.submittedAt,
+          washedAt: laundryOrder.washedAt,
+          rackId: laundryOrder.rackId,
+          rackPlacedAt: laundryOrder.rackPlacedAt,
+          collectedAt: laundryOrder.collectedAt,
+          rackName: laundryRack.name,
+          rackBlock: laundryRack.block,
+          rackQrCode: laundryRack.qrCode,
+        })
+        .from(laundryOpenSlotBooking)
+        .innerJoin(user, eq(laundryOpenSlotBooking.userId, user.id))
+        .innerJoin(laundryOpenSlot, eq(laundryOpenSlotBooking.slotId, laundryOpenSlot.id))
+        .leftJoin(
+          laundryOrder,
+          and(
+            eq(laundryOrder.userId, user.id),
+            eq(laundryOrder.serviceDate, laundryOpenSlotBooking.serviceDate),
+          ),
+        )
+        .leftJoin(
+          laundryTag,
+          and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
+        )
+        .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
+        .where(
+          and(
+            eq(laundryOpenSlotBooking.serviceDate, today),
+            inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+          ),
+        )
+        .orderBy(asc(user.name)),
+    ]);
+
+    const queue: Array<{
+      studentId: string;
+      studentName: string;
+      registrationNumber: string | null;
+      block: string | null;
+      roomNumber: string | null;
+      serviceDate: string;
+      tagCode: string | null;
+      orderId: string | null;
+      orderStatus: "scheduled" | "submitted" | "washed" | "collected";
+      clothesCount: number;
+      submittedAt: Date | null;
+      washedAt: Date | null;
+      rackId: string | null;
+      rackPlacedAt: Date | null;
+      collectedAt: Date | null;
+      rackName: string | null;
+      rackBlock: string | null;
+      rackQrCode: string | null;
+      accessType: "scheduled" | "open_slot";
+      serviceLabel: string;
+    }> = [
+      ...scheduledQueue.map((entry) => ({
+        ...entry,
+        orderStatus: entry.orderStatus ?? "scheduled",
+        clothesCount: entry.clothesCount ?? 0,
+        accessType: "scheduled" as const,
+        serviceLabel: `${entry.block} Block · Room ${entry.roomNumber}`,
+      })),
+      ...openSlotQueue.map((entry) => ({
+        ...entry,
+        orderStatus: entry.orderStatus ?? "scheduled",
+        clothesCount: entry.clothesCount ?? 0,
+        accessType: "open_slot" as const,
+        serviceLabel: `Open bag · ${entry.block && entry.roomNumber ? `${entry.block} Block · Room ${entry.roomNumber}` : entry.registrationNumber ?? "No room mapped"}`,
+      })),
+    ];
 
     const recentActivity = await db
       .select({
@@ -462,11 +729,7 @@ export const appRouter = router({
 
     return {
       today,
-      queue: queue.map((entry) => ({
-        ...entry,
-        orderStatus: entry.orderStatus ?? "scheduled",
-        clothesCount: entry.clothesCount ?? 0,
-      })),
+      queue,
       recentActivity,
     };
   }),
@@ -955,6 +1218,8 @@ export const appRouter = router({
         [openGrievanceCountResult],
         [missingClothesCountResult],
         monthOrders,
+        [monthOpenSlotCapacityResult],
+        [monthOpenBookingCountResult],
       ] = await Promise.all([
         db
           .select({ count: sql<number>`count(*)::int` })
@@ -1017,6 +1282,29 @@ export const appRouter = router({
           )
           .groupBy(laundryOrder.serviceDate)
           .orderBy(asc(laundryOrder.serviceDate)),
+        db
+          .select({
+            capacity: sql<number>`coalesce(sum(${laundryOpenSlot.capacity}), 0)::int`,
+          })
+          .from(laundryOpenSlot)
+          .where(
+            and(
+              gte(laundryOpenSlot.serviceDate, range.start),
+              lte(laundryOpenSlot.serviceDate, range.end),
+            ),
+          ),
+        db
+          .select({
+            count: sql<number>`count(*)::int`,
+          })
+          .from(laundryOpenSlotBooking)
+          .where(
+            and(
+              gte(laundryOpenSlotBooking.serviceDate, range.start),
+              lte(laundryOpenSlotBooking.serviceDate, range.end),
+              inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+            ),
+          ),
       ]);
 
       const monthlyActivity: Array<{ serviceDate: string; count: number }> = [];
@@ -1043,7 +1331,161 @@ export const appRouter = router({
         submissionsThisWeek: weekSubmissionCountResult?.count ?? 0,
         openComplaints: openGrievanceCountResult?.count ?? 0,
         missingClothesOpen: missingClothesCountResult?.count ?? 0,
+        openSlotCapacity: monthOpenSlotCapacityResult?.capacity ?? 0,
+        openSlotBooked: monthOpenBookingCountResult?.count ?? 0,
         monthlyActivity,
+      };
+    }),
+  adminOpenLaundrySlots: adminProcedure
+    .input(
+      z
+        .object({
+          academicYear: z.string().trim().min(1).optional(),
+          month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ input }) => {
+      const range = getMonthRange(input?.month);
+      const slots = await db
+        .select({
+          id: laundryOpenSlot.id,
+          academicYear: laundryOpenSlot.academicYear,
+          serviceDate: laundryOpenSlot.serviceDate,
+          capacity: laundryOpenSlot.capacity,
+        })
+        .from(laundryOpenSlot)
+        .where(
+          and(
+            input?.academicYear ? eq(laundryOpenSlot.academicYear, input.academicYear) : undefined,
+            gte(laundryOpenSlot.serviceDate, range.start),
+            lte(laundryOpenSlot.serviceDate, range.end),
+          ),
+        )
+        .orderBy(asc(laundryOpenSlot.serviceDate));
+
+      if (!slots.length) {
+        return [];
+      }
+
+      const bookingCounts = await db
+        .select({
+          slotId: laundryOpenSlotBooking.slotId,
+          activeCount: sql<number>`count(*)::int`,
+          usedCount: sql<number>`count(*) filter (where ${laundryOpenSlotBooking.status} = 'used')::int`,
+        })
+        .from(laundryOpenSlotBooking)
+        .where(
+          and(
+            inArray(laundryOpenSlotBooking.slotId, slots.map((slot) => slot.id)),
+            inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+          ),
+        )
+        .groupBy(laundryOpenSlotBooking.slotId);
+
+      return slots.map((slot) => {
+        const counts = bookingCounts.find((entry) => entry.slotId === slot.id);
+        const bookedCount = counts?.activeCount ?? 0;
+        return {
+          ...slot,
+          bookedCount,
+          usedCount: counts?.usedCount ?? 0,
+          availableCount: Math.max(0, slot.capacity - bookedCount),
+        };
+      });
+    }),
+  adminUpsertOpenLaundrySlot: adminProcedure
+    .input(
+      z.object({
+        academicYear: z.string().trim().min(1),
+        serviceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        capacity: z.number().int().min(0).max(250),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (input.serviceDate < getTodayDate()) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Open-slot capacity can only be configured for today or future dates",
+        });
+      }
+
+      const [existingSlot] = await db
+        .select({
+          id: laundryOpenSlot.id,
+          capacity: laundryOpenSlot.capacity,
+        })
+        .from(laundryOpenSlot)
+        .where(
+          and(
+            eq(laundryOpenSlot.academicYear, input.academicYear),
+            eq(laundryOpenSlot.serviceDate, input.serviceDate),
+          ),
+        )
+        .limit(1);
+
+      const activeBookings = existingSlot
+        ? await db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(laundryOpenSlotBooking)
+            .where(
+              and(
+                eq(laundryOpenSlotBooking.slotId, existingSlot.id),
+                inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+              ),
+            )
+        : [];
+      const bookedCount = activeBookings[0]?.count ?? 0;
+
+      if (input.capacity < bookedCount) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Capacity cannot be reduced below ${bookedCount} already booked slot${bookedCount === 1 ? "" : "s"}`,
+        });
+      }
+
+      const now = new Date();
+      const [slot] = existingSlot
+        ? await db
+            .update(laundryOpenSlot)
+            .set({
+              capacity: input.capacity,
+              updatedAt: now,
+            })
+            .where(eq(laundryOpenSlot.id, existingSlot.id))
+            .returning({
+              id: laundryOpenSlot.id,
+              academicYear: laundryOpenSlot.academicYear,
+              serviceDate: laundryOpenSlot.serviceDate,
+              capacity: laundryOpenSlot.capacity,
+            })
+        : await db
+            .insert(laundryOpenSlot)
+            .values({
+              id: crypto.randomUUID(),
+              academicYear: input.academicYear,
+              serviceDate: input.serviceDate,
+              capacity: input.capacity,
+              createdByUserId: ctx.session.user.id,
+            })
+            .returning({
+              id: laundryOpenSlot.id,
+              academicYear: laundryOpenSlot.academicYear,
+              serviceDate: laundryOpenSlot.serviceDate,
+              capacity: laundryOpenSlot.capacity,
+            });
+
+      if (!slot) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not save open-slot capacity",
+        });
+      }
+
+      return {
+        ...slot,
+        bookedCount,
+        availableCount: Math.max(0, slot.capacity - bookedCount),
       };
     }),
   adminListGrievances: adminProcedure.query(async () => {
@@ -1102,10 +1544,11 @@ export const appRouter = router({
     }),
   studentHomeSummary: studentProcedure.query(async ({ ctx }) => {
     const profile = await getUserProfile(ctx.session.user.id);
-    const [tag, nextSchedule, latestOrder, [proxy], [openGrievanceCount]] = await Promise.all([
+    const [tag, nextSchedule, latestOrder, openSlotBooking, [proxy], [openGrievanceCount]] = await Promise.all([
       getAssignedTagForUser(ctx.session.user.id),
       getNextScheduleForUser(profile),
       getLatestOrderForUser(ctx.session.user.id),
+      getActiveOpenSlotBookingForUser(ctx.session.user.id),
       db
         .select({
           id: laundryProxy.id,
@@ -1124,22 +1567,15 @@ export const appRouter = router({
         .where(and(eq(grievance.userId, ctx.session.user.id), neResolved(grievance.status))),
     ]);
 
-    const scheduleCopy = getScheduleCopy(nextSchedule?.serviceDate ?? null);
-
     return {
       profile,
       tag,
       nextSchedule,
       latestOrder,
+      openSlotBooking,
       proxy: proxy ?? null,
       openGrievanceCount: openGrievanceCount?.count ?? 0,
-      statusCard: {
-        ...scheduleCopy,
-        status:
-          latestOrder?.status === "washed" && !latestOrder.rackId
-            ? "submitted"
-            : latestOrder?.status ?? "scheduled",
-      },
+      statusCard: getStudentStatusCard({ nextSchedule, latestOrder, openSlotBooking }),
     };
   }),
   studentMonthlySchedule: studentProcedure
@@ -1187,12 +1623,12 @@ export const appRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const profile = await getUserProfile(ctx.session.user.id);
-      const nextSchedule = await getNextScheduleForUser(profile);
+      const nextTarget = await getNextLaundryTargetForUser(profile, ctx.session.user.id);
 
-      if (!nextSchedule) {
+      if (!nextTarget) {
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: "No upcoming schedule found for this student",
+          message: "No upcoming laundry slot found for this student",
         });
       }
 
@@ -1203,7 +1639,7 @@ export const appRouter = router({
         .where(
           and(
             eq(laundryOrder.userId, ctx.session.user.id),
-            eq(laundryOrder.serviceDate, nextSchedule.serviceDate),
+            eq(laundryOrder.serviceDate, nextTarget.serviceDate),
           ),
         )
         .limit(1);
@@ -1216,6 +1652,7 @@ export const appRouter = router({
             .set({
               clothesCount: input.clothesCount,
               note: noteValue,
+              source: nextTarget.source,
               updatedAt: new Date(),
             })
             .where(eq(laundryOrder.id, existingOrder.id))
@@ -1224,6 +1661,7 @@ export const appRouter = router({
               serviceDate: laundryOrder.serviceDate,
               clothesCount: laundryOrder.clothesCount,
               note: laundryOrder.note,
+              source: laundryOrder.source,
               status: laundryOrder.status,
             })
         : await db
@@ -1232,9 +1670,10 @@ export const appRouter = router({
               id: crypto.randomUUID(),
               userId: ctx.session.user.id,
               tagId: assignedTag?.id ?? null,
-              serviceDate: nextSchedule.serviceDate,
+              serviceDate: nextTarget.serviceDate,
               clothesCount: input.clothesCount,
               note: noteValue,
+              source: nextTarget.source,
               status: "scheduled",
             })
             .returning({
@@ -1242,10 +1681,232 @@ export const appRouter = router({
               serviceDate: laundryOrder.serviceDate,
               clothesCount: laundryOrder.clothesCount,
               note: laundryOrder.note,
+              source: laundryOrder.source,
               status: laundryOrder.status,
             });
 
       return order;
+    }),
+  studentListOpenLaundrySlots: studentProcedure
+    .input(
+      z
+        .object({
+          month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const range = getMonthRange(input?.month);
+      const slots = await db
+        .select({
+          id: laundryOpenSlot.id,
+          academicYear: laundryOpenSlot.academicYear,
+          serviceDate: laundryOpenSlot.serviceDate,
+          capacity: laundryOpenSlot.capacity,
+        })
+        .from(laundryOpenSlot)
+        .where(
+          and(
+            gte(laundryOpenSlot.serviceDate, getTodayDate()),
+            gte(laundryOpenSlot.serviceDate, range.start),
+            lte(laundryOpenSlot.serviceDate, range.end),
+          ),
+        )
+        .orderBy(asc(laundryOpenSlot.serviceDate));
+
+      if (!slots.length) {
+        return [];
+      }
+
+      const slotIds = slots.map((slot) => slot.id);
+      const [bookingCounts, myBookings] = await Promise.all([
+        db
+          .select({
+            slotId: laundryOpenSlotBooking.slotId,
+            activeCount: sql<number>`count(*)::int`,
+          })
+          .from(laundryOpenSlotBooking)
+          .where(
+            and(
+              inArray(laundryOpenSlotBooking.slotId, slotIds),
+              inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+            ),
+          )
+          .groupBy(laundryOpenSlotBooking.slotId),
+        db
+          .select({
+            slotId: laundryOpenSlotBooking.slotId,
+            id: laundryOpenSlotBooking.id,
+            status: laundryOpenSlotBooking.status,
+          })
+          .from(laundryOpenSlotBooking)
+          .where(
+            and(
+              eq(laundryOpenSlotBooking.userId, ctx.session.user.id),
+              inArray(laundryOpenSlotBooking.slotId, slotIds),
+              inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+            ),
+          ),
+      ]);
+
+      return slots.map((slot) => {
+        const countEntry = bookingCounts.find((entry) => entry.slotId === slot.id);
+        const myBooking = myBookings.find((entry) => entry.slotId === slot.id) ?? null;
+        const bookedCount = countEntry?.activeCount ?? 0;
+        return {
+          ...slot,
+          bookedCount,
+          availableCount: Math.max(0, slot.capacity - bookedCount),
+          myBooking,
+        };
+      });
+    }),
+  studentBookOpenLaundrySlot: studentProcedure
+    .input(
+      z.object({
+        slotId: z.string().min(1),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const profile = await getUserProfile(ctx.session.user.id);
+      const assignedTag = await getAssignedTagForUser(ctx.session.user.id);
+
+      if (!assignedTag) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Get your laundry tag assigned before booking an open bag",
+        });
+      }
+
+      const [slot] = await db
+        .select({
+          id: laundryOpenSlot.id,
+          academicYear: laundryOpenSlot.academicYear,
+          serviceDate: laundryOpenSlot.serviceDate,
+          capacity: laundryOpenSlot.capacity,
+        })
+        .from(laundryOpenSlot)
+        .where(eq(laundryOpenSlot.id, input.slotId))
+        .limit(1);
+
+      if (!slot) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Open laundry slot not found",
+        });
+      }
+
+      if (slot.serviceDate < getTodayDate()) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This open bag slot is no longer available",
+        });
+      }
+
+      if (profile.block && profile.roomNumber) {
+        const [regularSchedule] = await db
+          .select({ id: laundrySchedule.id })
+          .from(laundrySchedule)
+          .where(
+            and(
+              eq(laundrySchedule.serviceDate, slot.serviceDate),
+              eq(laundrySchedule.block, profile.block),
+              eq(laundrySchedule.roomNumber, profile.roomNumber),
+            ),
+          )
+          .limit(1);
+
+        if (regularSchedule) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "You already have a scheduled laundry slot on this date",
+          });
+        }
+      }
+
+      const [existingActiveBooking] = await db
+        .select({
+          id: laundryOpenSlotBooking.id,
+          serviceDate: laundryOpenSlotBooking.serviceDate,
+        })
+        .from(laundryOpenSlotBooking)
+        .where(
+          and(
+            eq(laundryOpenSlotBooking.userId, ctx.session.user.id),
+            eq(laundryOpenSlotBooking.status, "booked"),
+            gte(laundryOpenSlotBooking.serviceDate, getTodayDate()),
+          ),
+        )
+        .orderBy(asc(laundryOpenSlotBooking.serviceDate))
+        .limit(1);
+
+      if (existingActiveBooking) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `You already have an open bag booked for ${existingActiveBooking.serviceDate}`,
+        });
+      }
+
+      const [existingOrder] = await db
+        .select({ id: laundryOrder.id, status: laundryOrder.status })
+        .from(laundryOrder)
+        .where(
+          and(
+            eq(laundryOrder.userId, ctx.session.user.id),
+            eq(laundryOrder.serviceDate, slot.serviceDate),
+          ),
+        )
+        .limit(1);
+
+      if (existingOrder && existingOrder.status !== "collected") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "You already have a laundry order for this date",
+        });
+      }
+
+      const [capacitySnapshot] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(laundryOpenSlotBooking)
+        .where(
+          and(
+            eq(laundryOpenSlotBooking.slotId, slot.id),
+            inArray(laundryOpenSlotBooking.status, ["booked", "used"]),
+          ),
+        );
+
+      const bookedCount = capacitySnapshot?.count ?? 0;
+      if (bookedCount >= slot.capacity) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "No open bags are available for this date anymore",
+        });
+      }
+
+      const [booking] = await db
+        .insert(laundryOpenSlotBooking)
+        .values({
+          id: crypto.randomUUID(),
+          slotId: slot.id,
+          userId: ctx.session.user.id,
+          serviceDate: slot.serviceDate,
+          status: "booked",
+        })
+        .returning({
+          id: laundryOpenSlotBooking.id,
+          slotId: laundryOpenSlotBooking.slotId,
+          serviceDate: laundryOpenSlotBooking.serviceDate,
+          status: laundryOpenSlotBooking.status,
+        });
+
+      return {
+        booking,
+        slot: {
+          ...slot,
+          bookedCount: bookedCount + 1,
+          availableCount: Math.max(0, slot.capacity - bookedCount - 1),
+        },
+      };
     }),
   studentSetProxy: studentProcedure
     .input(
@@ -1502,51 +2163,41 @@ export const appRouter = router({
       const tagCode = input.tagCode.trim().toUpperCase();
       const tagRecord = await getAssignedTagRecordByCode(tagCode);
       const owner = await getUserProfile(tagRecord.assignedUserId);
+      const today = getTodayDate();
+      const access = await getLaundryAccessForDate(owner, owner.id, today);
+
+      if (!access) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Today is not this student's laundry day and no open bag is booked",
+        });
+      }
+
+      const [existingOrder] = await db
+        .select({
+          id: laundryOrder.id,
+          source: laundryOrder.source,
+          status: laundryOrder.status,
+          clothesCount: laundryOrder.clothesCount,
+          note: laundryOrder.note,
+        })
+        .from(laundryOrder)
+        .where(
+          and(
+            eq(laundryOrder.userId, owner.id),
+            eq(laundryOrder.serviceDate, access.serviceDate),
+          ),
+        )
+        .limit(1);
       const now = new Date();
+      const successMessage = access.source === "open_slot"
+        ? "Open bag accepted successfully"
+        : "Laundry submitted successfully";
+      const washedMessage = access.source === "open_slot"
+        ? "Open bag marked as washed"
+        : "Laundry marked as washed";
 
       if (input.mode === "submission") {
-        if (!owner.block || !owner.roomNumber) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "Student profile is missing block or room information",
-          });
-        }
-
-        const today = getTodayDate();
-        const [todaySchedule] = await db
-          .select({
-            id: laundrySchedule.id,
-            serviceDate: laundrySchedule.serviceDate,
-          })
-          .from(laundrySchedule)
-          .where(
-            and(
-              eq(laundrySchedule.serviceDate, today),
-              eq(laundrySchedule.block, owner.block),
-              eq(laundrySchedule.roomNumber, owner.roomNumber),
-            ),
-          )
-          .limit(1);
-
-        if (!todaySchedule) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "Laundry is not scheduled for this student today",
-          });
-        }
-
-        const [existingOrder] = await db
-          .select(laundryOrderWithRackSelect)
-          .from(laundryOrder)
-          .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
-          .where(
-            and(
-              eq(laundryOrder.userId, owner.id),
-              eq(laundryOrder.serviceDate, todaySchedule.serviceDate),
-            ),
-          )
-          .limit(1);
-
         if (!existingOrder) {
           const [createdOrder] = await db
             .insert(laundryOrder)
@@ -1554,23 +2205,45 @@ export const appRouter = router({
               id: crypto.randomUUID(),
               userId: owner.id,
               tagId: tagRecord.id,
-              serviceDate: todaySchedule.serviceDate,
+              serviceDate: access.serviceDate,
+              source: access.source,
               status: "submitted",
               submittedAt: now,
             })
             .returning({
               id: laundryOrder.id,
+              source: laundryOrder.source,
               status: laundryOrder.status,
               serviceDate: laundryOrder.serviceDate,
-              submittedAt: laundryOrder.submittedAt,
             });
+
+          if (!createdOrder) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Could not create the laundry order",
+            });
+          }
+
+          if (access.openSlotBookingId) {
+            await db
+              .update(laundryOpenSlotBooking)
+              .set({
+                status: "used",
+                orderId: createdOrder.id,
+                usedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
+          }
 
           return {
             stage: "submitted",
-            message: "Laundry submitted successfully",
+            message: successMessage,
             order: createdOrder,
             student: owner,
             note: null,
+            shouldNotifyStudent: false,
+            source: access.source,
           };
         }
 
@@ -1579,6 +2252,7 @@ export const appRouter = router({
             .update(laundryOrder)
             .set({
               tagId: tagRecord.id,
+              source: access.source,
               status: "submitted",
               submittedAt: now,
               washedAt: null,
@@ -1589,17 +2263,38 @@ export const appRouter = router({
             .where(eq(laundryOrder.id, existingOrder.id))
             .returning({
               id: laundryOrder.id,
+              source: laundryOrder.source,
               status: laundryOrder.status,
               serviceDate: laundryOrder.serviceDate,
-              submittedAt: laundryOrder.submittedAt,
             });
+
+          if (!submittedOrder) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Could not update the laundry order to submitted",
+            });
+          }
+
+          if (access.openSlotBookingId) {
+            await db
+              .update(laundryOpenSlotBooking)
+              .set({
+                status: "used",
+                orderId: submittedOrder.id,
+                usedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
+          }
 
           return {
             stage: "submitted",
-            message: "Laundry submitted successfully",
+            message: successMessage,
             order: submittedOrder,
             student: owner,
             note: existingOrder.note ?? null,
+            shouldNotifyStudent: false,
+            source: access.source,
           };
         }
 
@@ -1627,21 +2322,42 @@ export const appRouter = router({
         });
       }
 
-      const processingOrder = await getLatestProcessingOrderForUser(owner.id);
-
-      if (!processingOrder) {
+      if (!existingOrder) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "No submitted laundry bag is waiting for washing",
         });
       }
 
-      if (processingOrder.status === "washed" || processingOrder.washedAt) {
+      if (existingOrder.status === "scheduled") {
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: processingOrder.rackId
-            ? `Laundry is already on rack ${formatRackLabel(processingOrder)}`
+          message: "Use submission mode before washing this bag",
+        });
+      }
+
+      if (existingOrder.status === "submitted" && existingOrder.washedAt) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: existingOrder.rackId
+            ? `Laundry is already on rack ${formatRackLabel(existingOrder)}`
             : "Laundry is already marked washed. Switch to keep in rack mode next.",
+        });
+      }
+
+      if (existingOrder.status === "washed") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: existingOrder.rackId
+            ? `Laundry is already on rack ${formatRackLabel(existingOrder)}`
+            : "Laundry is already marked washed. Switch to keep in rack mode next.",
+        });
+      }
+
+      if (existingOrder.status === "collected") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This cycle has already been collected",
         });
       }
 
@@ -1652,20 +2368,30 @@ export const appRouter = router({
           washedAt: now,
           updatedAt: now,
         })
-        .where(eq(laundryOrder.id, processingOrder.id))
+        .where(eq(laundryOrder.id, existingOrder.id))
         .returning({
           id: laundryOrder.id,
+          source: laundryOrder.source,
           status: laundryOrder.status,
           serviceDate: laundryOrder.serviceDate,
           washedAt: laundryOrder.washedAt,
         });
 
+      if (!washedOrder) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not update the laundry order to washed",
+        });
+      }
+
       return {
         stage: "washing",
-        message: "Laundry marked washed. Scan the rack next.",
+        message: washedMessage,
         order: washedOrder,
         student: owner,
-        note: processingOrder.note ?? null,
+        note: existingOrder.note ?? null,
+        shouldNotifyStudent: false,
+        source: existingOrder.source,
       };
     }),
   workerPlaceLaundryOnRack: workerProcedure
@@ -1714,11 +2440,11 @@ export const appRouter = router({
       }
 
       if (processingOrder.rackId) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: `Laundry is already on rack ${formatRackLabel(processingOrder)}`,
-        });
-      }
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Laundry is already on rack ${formatRackLabel(processingOrder)}`,
+          });
+        }
 
       const now = new Date();
       const [rackPlacedOrder] = await db
@@ -1761,8 +2487,8 @@ export const appRouter = router({
         message: `Laundry kept on rack ${formatRackLabel(rack)}`,
         order: rackPlacedOrder,
         student: owner,
-        rack,
         note: processingOrder.note ?? null,
+        rack,
       };
     }),
   studentCollectLaundry: studentProcedure

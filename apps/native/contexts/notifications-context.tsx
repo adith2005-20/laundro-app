@@ -6,9 +6,7 @@ import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from "react";
 import { Platform } from "react-native";
 
-import { useDemoApp } from "@/contexts/demo-app-context";
 import { authClient } from "@/lib/auth-client";
-import { buildStudentFallback } from "@/lib/fallback-data";
 import { getTodayDate } from "@/lib/app-runtime";
 import { trpc } from "@/utils/trpc";
 
@@ -41,7 +39,6 @@ const AppNotificationsContext = createContext<NotificationContextValue | null>(n
 const TOKEN_STORE_PREFIX = "laundro.notifications.token";
 const ORDER_STORE_PREFIX = "laundro.notifications.order";
 const SCHEDULE_STORE_PREFIX = "laundro.notifications.schedule";
-const DEMO_STORE_PREFIX = "laundro.notifications.demo";
 
 function buildStoreKey(prefix: string, identityKey: string) {
   return `${prefix}.${identityKey}`;
@@ -79,26 +76,13 @@ function toLocalReminderTime(serviceDate: string) {
 }
 
 export function AppNotificationsProvider({ children }: PropsWithChildren) {
-  const demo = useDemoApp();
-  const { data: session } = authClient.useSession();
-  const fallbackSnapshot = {
-    currentUser: demo.currentUser,
-    users: demo.users,
-    tags: demo.tags,
-    schedules: demo.schedules,
-    racks: demo.racks,
-    orders: demo.orders,
-    proxies: demo.proxies,
-    grievances: demo.grievances,
-    notifications: demo.notifications,
-    recentScans: demo.recentScans,
-  };
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
+  const role = liveRole ?? "student";
   const isLive = !!session?.user;
-  const liveRegistrationNumber =
-    (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
-  const identityKey = isLive ? session?.user.id ?? "guest" : demo.currentUser.id;
+  const identityKey = session?.user.id ?? "guest";
   const isSupported = Platform.OS !== "web";
   const [permissionStatus, setPermissionStatus] = useState<NotificationPermission>("undetermined");
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
@@ -108,23 +92,17 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
   const [isReady, setIsReady] = useState(false);
   const lastOrderMarkerRef = useRef<string | null>(null);
   const scheduledReminderRef = useRef<{ serviceDate: string; notificationId: string } | null>(null);
-  const lastDemoNotificationRef = useRef<string | null>(null);
 
   const studentSummaryQuery = useQuery(
     trpc.studentHomeSummary.queryOptions(undefined, {
-      enabled: isLive && role === "student",
-      refetchInterval: isLive && role === "student" && permissionStatus === "granted" ? 60_000 : false,
+      enabled: !isSessionPending && isLive && role === "student",
+      refetchInterval: !isSessionPending && isLive && role === "student" && permissionStatus === "granted" ? 60_000 : false,
       refetchIntervalInBackground: true,
     }),
   );
   const registerPushToken = useMutation(trpc.registerPushToken.mutationOptions());
   const unregisterPushToken = useMutation(trpc.unregisterPushToken.mutationOptions());
-  const studentFallback = buildStudentFallback(fallbackSnapshot, liveRegistrationNumber);
-  const studentSummary =
-    isLive && studentSummaryQuery.data ? studentSummaryQuery.data : studentFallback.summary;
-  const latestDemoNotification = demo.notifications.find(
-    (item) => item.userId === demo.currentUser.id,
-  );
+  const studentSummary = studentSummaryQuery.data ?? null;
 
   useEffect(() => {
     if (!isSupported) {
@@ -147,7 +125,6 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
         setPermissionStatus(permissions.granted ? "granted" : permissions.status);
         const token = await SecureStore.getItemAsync(buildStoreKey(TOKEN_STORE_PREFIX, identityKey));
         const orderMarker = await SecureStore.getItemAsync(buildStoreKey(ORDER_STORE_PREFIX, identityKey));
-        const demoMarker = await SecureStore.getItemAsync(buildStoreKey(DEMO_STORE_PREFIX, identityKey));
         const reminder = await SecureStore.getItemAsync(buildStoreKey(SCHEDULE_STORE_PREFIX, identityKey));
 
         if (!isMounted) {
@@ -157,7 +134,6 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
         setExpoPushToken(token);
         setIsServerPushReady(false);
         lastOrderMarkerRef.current = orderMarker;
-        lastDemoNotificationRef.current = demoMarker;
         scheduledReminderRef.current = reminder ? JSON.parse(reminder) as { serviceDate: string; notificationId: string } : null;
       } catch (error) {
         if (isMounted) {
@@ -217,6 +193,10 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
       return;
     }
 
+    if (!studentSummary) {
+      return;
+    }
+
     const latestOrder = studentSummary.latestOrder;
     const currentMarker = latestOrder ? `${latestOrder.id}:${latestOrder.status}` : null;
 
@@ -255,55 +235,9 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
     permissionStatus,
     role,
     isServerPushReady,
-    studentSummary.latestOrder?.id,
-    studentSummary.latestOrder?.status,
-    studentSummary.tag?.code,
-  ]);
-
-  useEffect(() => {
-    if (!isReady || !isSupported || permissionStatus !== "granted" || role !== "student") {
-      return;
-    }
-
-    if (isLive) {
-      return;
-    }
-
-    if (!latestDemoNotification) {
-      return;
-    }
-
-    if (lastDemoNotificationRef.current === null) {
-      lastDemoNotificationRef.current = latestDemoNotification.id;
-      void SecureStore.setItemAsync(
-        buildStoreKey(DEMO_STORE_PREFIX, identityKey),
-        latestDemoNotification.id,
-      );
-      return;
-    }
-
-    if (lastDemoNotificationRef.current !== latestDemoNotification.id) {
-      void scheduleNow(
-        latestDemoNotification.title,
-        latestDemoNotification.body,
-        "/(drawer)/(tabs)",
-      );
-      lastDemoNotificationRef.current = latestDemoNotification.id;
-      void SecureStore.setItemAsync(
-        buildStoreKey(DEMO_STORE_PREFIX, identityKey),
-        latestDemoNotification.id,
-      );
-    }
-  }, [
-    identityKey,
-    isLive,
-    isReady,
-    isSupported,
-    latestDemoNotification?.body,
-    latestDemoNotification?.id,
-    latestDemoNotification?.title,
-    permissionStatus,
-    role,
+    studentSummary?.latestOrder?.id,
+    studentSummary?.latestOrder?.status,
+    studentSummary?.tag?.code,
   ]);
 
   useEffect(() => {
@@ -320,12 +254,12 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
       return;
     }
 
-    const serviceDate = studentSummary.nextSchedule?.serviceDate;
+    const serviceDate = studentSummary?.nextSchedule?.serviceDate;
     if (!serviceDate) {
       return;
     }
     const nextServiceDate = serviceDate;
-    const orderForServiceDate = studentSummary.latestOrder?.serviceDate === nextServiceDate
+    const orderForServiceDate = studentSummary?.latestOrder?.serviceDate === nextServiceDate
       ? studentSummary.latestOrder
       : null;
     const shouldRemindPendingDrop =
@@ -419,9 +353,9 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
     role,
     isLive,
     isServerPushReady,
-    studentSummary.latestOrder?.serviceDate,
-    studentSummary.latestOrder?.status,
-    studentSummary.nextSchedule?.serviceDate,
+    studentSummary?.latestOrder?.serviceDate,
+    studentSummary?.latestOrder?.status,
+    studentSummary?.nextSchedule?.serviceDate,
   ]);
 
   useEffect(() => {

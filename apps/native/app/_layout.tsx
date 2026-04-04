@@ -16,8 +16,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AdminTagTargetProvider } from "@/contexts/admin-tag-target-context";
 import { AppThemeProvider } from "@/contexts/app-theme-context";
-import { DemoAppProvider } from "@/contexts/demo-app-context";
 import { AppNotificationsProvider } from "@/contexts/notifications-context";
 import { queryClient } from "@/utils/trpc";
 
@@ -112,11 +112,11 @@ export default function Layout() {
                   },
                 }}
               >
-                <DemoAppProvider>
+                <AdminTagTargetProvider>
                   <AppNotificationsProvider>
                     <AppBootstrap />
                   </AppNotificationsProvider>
-                </DemoAppProvider>
+                </AdminTagTargetProvider>
               </HeroUINativeProvider>
             </AppThemeProvider>
           </KeyboardProvider>

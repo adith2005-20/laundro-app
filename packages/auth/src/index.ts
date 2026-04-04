@@ -8,6 +8,21 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 
 export function createAuth() {
   const db = createDb();
+  const trustedOrigins = env.CORS_ORIGIN.split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const authUrl = new URL(env.BETTER_AUTH_URL);
+  const localDevPorts = [8081, 19006, 3001];
+  const localHostnames = Array.from(
+    new Set([authUrl.hostname, "localhost", "127.0.0.1"]),
+  );
+  const developmentTrustedOrigins = env.NODE_ENV === "development"
+    ? localHostnames.flatMap((hostname) =>
+        localDevPorts.map((port) => `${authUrl.protocol}//${hostname}:${port}`),
+      )
+    : [];
+  const isSecureCookieEnv =
+    env.NODE_ENV === "production" || env.BETTER_AUTH_URL.startsWith("https://");
 
   return betterAuth({
     database: drizzleAdapter(db, {
@@ -16,7 +31,8 @@ export function createAuth() {
       schema: schema,
     }),
     trustedOrigins: [
-      env.CORS_ORIGIN,
+      ...trustedOrigins,
+      ...developmentTrustedOrigins,
       "laundro://",
       ...(env.NODE_ENV === "development"
         ? ["exp://", "exp://**", "exp://192.168.*.*:*/**", "http://localhost:8081"]
@@ -39,8 +55,8 @@ export function createAuth() {
     baseURL: env.BETTER_AUTH_URL,
     advanced: {
       defaultCookieAttributes: {
-        sameSite: "none",
-        secure: true,
+        sameSite: isSecureCookieEnv ? "none" : "lax",
+        secure: isSecureCookieEnv,
         httpOnly: true,
       },
     },

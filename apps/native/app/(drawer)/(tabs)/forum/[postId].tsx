@@ -3,9 +3,10 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useMemo, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
 
+import { LoadingPanel } from "@/components/app-primitives";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
-import { useDemoApp } from "@/contexts/demo-app-context";
+import { SignedOutState } from "@/components/signed-out-state";
 import { authClient } from "@/lib/auth-client";
 import { useUITheme } from "@/lib/ui-theme";
 import { queryClient, trpc } from "@/utils/trpc";
@@ -120,55 +121,25 @@ function formatTimestamp(value: string | Date) {
 
 export default function ForumPostDetailScreen() {
   const theme = useUITheme();
-  const demo = useDemoApp();
-  const { data: session } = authClient.useSession();
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
-  const isLive = !!session?.user;
+  const role = liveRole ?? "student";
   const params = useLocalSearchParams<{ postId?: string }>();
   const postId = typeof params.postId === "string" ? params.postId : "";
   const [replyBody, setReplyBody] = useState("");
 
   const forumQuery = useQuery(
     trpc.forumList.queryOptions(undefined, {
-      enabled: isLive,
+      enabled: !!session?.user,
     }),
   );
 
-  const livePost = (forumQuery.data ?? []).find((item) => item.id === postId) as ForumPost | undefined;
-  const demoPost = useMemo<ForumPost | undefined>(() => {
-    const post = demo.forumPosts.find((item) => item.id === postId);
-    if (!post) {
-      return undefined;
-    }
-
-    return {
-      id: post.id,
-      title: post.title,
-      description: post.description,
-      proofImageUrl: post.proofImageUrl,
-      createdAt: post.createdAt,
-      author: demo.users.find((user) => user.id === post.userId) ?? {
-        id: post.userId,
-        name: "Unknown user",
-        role: "student",
-      },
-      replies: demo.forumReplies
-        .filter((reply) => reply.postId === post.id)
-        .map((reply) => ({
-          id: reply.id,
-          body: reply.body,
-          createdAt: reply.createdAt,
-          author: demo.users.find((user) => user.id === reply.userId) ?? {
-            id: reply.userId,
-            name: "Unknown user",
-            role: "student",
-          },
-        })),
-    };
-  }, [demo.forumPosts, demo.forumReplies, demo.users, postId]);
-
-  const post = isLive ? livePost : demoPost;
+  const post = useMemo(
+    () => (forumQuery.data ?? []).find((item) => item.id === postId) as ForumPost | undefined,
+    [forumQuery.data, postId],
+  );
 
   const replyToPost = useMutation(
     trpc.forumReplyToPost.mutationOptions({
@@ -189,13 +160,40 @@ export default function ForumPostDetailScreen() {
       return;
     }
 
-    if (isLive) {
-      replyToPost.mutate({ postId, body });
-      return;
-    }
+    replyToPost.mutate({ postId, body });
+  }
 
-    demo.replyToForumPost({ postId, body });
-    setReplyBody("");
+  if (isSessionPending) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <ScreenShell title="Thread" role="student">
+          <LoadingPanel title="Loading thread" message="Checking your session and fetching the thread." />
+        </ScreenShell>
+      </>
+    );
+  }
+
+  if (!session?.user) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <ScreenShell title="Thread" role="student">
+          <SignedOutState title="Sign in to view this thread" />
+        </ScreenShell>
+      </>
+    );
+  }
+
+  if (forumQuery.isLoading) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <ScreenShell title="Thread" role={role}>
+          <LoadingPanel title="Loading thread" message="Fetching the latest post and replies." />
+        </ScreenShell>
+      </>
+    );
   }
 
   return (
