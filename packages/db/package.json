@@ -25,6 +25,7 @@
   "devDependencies": {
     "@laundro/config": "workspace:*",
     "drizzle-kit": "^0.31.8",
+    "postgres": "^3.4.8",
     "typescript": "catalog:"
   }
 }

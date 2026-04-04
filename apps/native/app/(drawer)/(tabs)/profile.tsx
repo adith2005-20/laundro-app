@@ -200,6 +200,7 @@ export default function ProfileScreen() {
     users: demo.users,
     tags: demo.tags,
     schedules: demo.schedules,
+    racks: demo.racks,
     orders: demo.orders,
     proxies: demo.proxies,
     grievances: demo.grievances,

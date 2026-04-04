@@ -36,15 +36,26 @@ type DemoSchedule = {
   roomNumber: string;
 };
 
+type DemoRack = {
+  id: string;
+  name: string;
+  block: string;
+  qrCode: string;
+  createdAt: string;
+};
+
 type DemoOrder = {
   id: string;
   userId: string;
   tagId: string | null;
   serviceDate: string;
   clothesCount: number;
+  note?: string | null;
   status: LaundryStatus;
   submittedAt: string | null;
   washedAt: string | null;
+  rackId: string | null;
+  rackPlacedAt: string | null;
   collectedAt: string | null;
   collectedByUserId: string | null;
 };
@@ -77,10 +88,12 @@ type DemoNotification = {
 
 type DemoScanEvent = {
   id: string;
-  stage: "submitted" | "washed" | "collected";
+  stage: "submitted" | "washing" | "rack" | "collected";
   message: string;
   studentName: string;
   tagCode: string;
+  note?: string | null;
+  rackLabel?: string | null;
   createdAt: string;
 };
 
@@ -89,6 +102,7 @@ export type DemoSnapshot = {
   users: DemoUser[];
   tags: DemoTag[];
   schedules: DemoSchedule[];
+  racks: DemoRack[];
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
@@ -96,11 +110,17 @@ export type DemoSnapshot = {
   recentScans: DemoScanEvent[];
 };
 
+type FallbackOrder = DemoOrder & {
+  rackName: string | null;
+  rackBlock: string | null;
+  rackQrCode: string | null;
+};
+
 export type FallbackStudentSummary = {
   profile: DemoUser;
   tag: DemoTag | null;
   nextSchedule: DemoSchedule | null;
-  latestOrder: DemoOrder | null;
+  latestOrder: FallbackOrder | null;
   proxy: {
     id: string;
     proxyUserId: string;
@@ -130,6 +150,11 @@ export type FallbackWorkerBoard = {
     clothesCount: number;
     submittedAt: string | null;
     washedAt: string | null;
+    rackId: string | null;
+    rackName: string | null;
+    rackBlock: string | null;
+    rackQrCode: string | null;
+    rackPlacedAt: string | null;
     collectedAt: string | null;
   }>;
   recentActivity: Array<{
@@ -142,8 +167,12 @@ export type FallbackWorkerBoard = {
     serviceDate: string;
     submittedAt: string | null;
     washedAt: string | null;
+    rackPlacedAt: string | null;
+    rackName: string | null;
+    rackBlock: string | null;
     collectedAt: string | null;
     updatedAt: string;
+    eventLabel: string;
   }>;
 };
 
@@ -212,9 +241,23 @@ export function buildStudentFallback(
         compareDate(item.serviceDate, getTodayDate()) >= 0,
     )
     .sort((left, right) => compareDate(left.serviceDate, right.serviceDate))[0] ?? null;
-  const latestOrder = snapshot.orders
+  const latestOrderBase = snapshot.orders
     .filter((item) => item.userId === student.id)
-    .sort((left, right) => compareDate(right.serviceDate, left.serviceDate))[0] ?? null;
+    .sort((left, right) => {
+      const priority = (status: LaundryStatus) =>
+        status === "washed" ? 0 : status === "submitted" ? 1 : status === "scheduled" ? 2 : 3;
+
+      return priority(left.status) - priority(right.status)
+        || compareDate(right.serviceDate, left.serviceDate);
+    })[0] ?? null;
+  const latestOrder = latestOrderBase
+    ? {
+        ...latestOrderBase,
+        rackName: snapshot.racks.find((item) => item.id === latestOrderBase.rackId)?.name ?? null,
+        rackBlock: snapshot.racks.find((item) => item.id === latestOrderBase.rackId)?.block ?? null,
+        rackQrCode: snapshot.racks.find((item) => item.id === latestOrderBase.rackId)?.qrCode ?? null,
+      }
+    : null;
   const activeProxy = snapshot.proxies.find(
     (item) => item.ownerUserId === student.id && item.active,
   );
@@ -239,7 +282,10 @@ export function buildStudentFallback(
       openGrievanceCount: grievances.filter((item) => item.status !== "resolved").length,
       statusCard: {
         ...statusCard,
-        status: latestOrder?.status ?? "scheduled",
+        status:
+          latestOrder?.status === "washed" && !latestOrder.rackId
+            ? "submitted"
+            : latestOrder?.status ?? "scheduled",
       },
     } satisfies FallbackStudentSummary,
     grievances,
@@ -272,6 +318,7 @@ export function buildWorkerFallback(snapshot: DemoSnapshot): FallbackWorkerBoard
           const tag = snapshot.tags.find(
             (item) => item.assignedUserId === student.id && item.status === "assigned",
           );
+          const rack = snapshot.racks.find((item) => item.id === order?.rackId);
 
           return {
             studentId: student.id,
@@ -286,6 +333,11 @@ export function buildWorkerFallback(snapshot: DemoSnapshot): FallbackWorkerBoard
             clothesCount: order?.clothesCount ?? 0,
             submittedAt: order?.submittedAt ?? null,
             washedAt: order?.washedAt ?? null,
+            rackId: order?.rackId ?? null,
+            rackName: rack?.name ?? null,
+            rackBlock: rack?.block ?? null,
+            rackQrCode: rack?.qrCode ?? null,
+            rackPlacedAt: order?.rackPlacedAt ?? null,
             collectedAt: order?.collectedAt ?? null,
           };
         }),
@@ -299,13 +351,22 @@ export function buildWorkerFallback(snapshot: DemoSnapshot): FallbackWorkerBoard
       studentName: scan.studentName,
       registrationNumber: null,
       tagCode: scan.tagCode,
-      status: scan.stage,
+      status:
+        scan.stage === "collected"
+          ? "collected"
+          : scan.stage === "rack"
+            ? "washed"
+            : "submitted",
       clothesCount: 0,
       serviceDate: today,
       submittedAt: scan.createdAt,
       washedAt: scan.createdAt,
+      rackPlacedAt: scan.stage === "rack" ? scan.createdAt : null,
+      rackName: scan.rackLabel ?? null,
+      rackBlock: null,
       collectedAt: scan.createdAt,
       updatedAt: scan.createdAt,
+      eventLabel: scan.message,
     })),
   };
 }

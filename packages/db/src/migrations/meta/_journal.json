@@ -29,6 +29,13 @@
       "when": 1775286120889,
       "tag": "0003_parallel_wasp",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1775311200000,
+      "tag": "0004_rack_tracking",
+      "breakpoints": true
     }
   ]
 }

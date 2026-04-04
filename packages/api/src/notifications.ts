@@ -8,7 +8,7 @@ import {
   notificationDevice,
 } from "@laundro/db/schema/laundry";
 import { env } from "@laundro/env/server";
-import { and, desc, eq, gte, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 
 const APP_TIME_ZONE = "Asia/Kolkata";
 const EXPO_PUSH_ENDPOINT = "https://exp.host/--/api/v2/push/send";
@@ -301,14 +301,16 @@ export async function sendLaundryWashedNotification(input: {
   userId: string;
   orderId: string;
   tagCode?: string | null;
+  rackLabel?: string | null;
 }) {
+  const destination = input.rackLabel ? ` on rack ${input.rackLabel}` : "";
   return sendPushNotificationToUser({
     userId: input.userId,
     eventType: "washed_ready",
     dedupeKey: `washed:${input.orderId}`,
     orderId: input.orderId,
-    title: "Laundry washed",
-    body: `${input.tagCode ?? "Your laundry bag"} is washed and ready for collection.`,
+    title: "Laundry ready to collect",
+    body: `${input.tagCode ?? "Your laundry bag"} is washed and ready for collection${destination}.`,
     data: {
       href: "/(drawer)/(tabs)",
       type: "washed_ready",
@@ -407,6 +409,7 @@ async function sendWashedReadyBackfill() {
     .where(
       and(
         eq(laundryOrder.status, "washed"),
+        isNotNull(laundryOrder.rackId),
         isNull(laundryOrder.collectedAt),
         gte(laundryOrder.serviceDate, cutoffDate),
       ),
