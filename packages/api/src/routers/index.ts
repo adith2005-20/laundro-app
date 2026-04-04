@@ -335,20 +335,20 @@ export const appRouter = router({
         .orderBy(desc(laundryTag.assignedAt))
         .limit(1);
 
-      const assignedTag = await db.transaction(async (tx) => {
-        if (currentStudentTag && currentStudentTag.id !== existingTag?.id) {
-          await tx
-            .update(laundryTag)
-            .set({
-              status: "lost",
-              assignedByUserId: ctx.session.user.id,
-              updatedAt: now,
-            })
-            .where(eq(laundryTag.id, currentStudentTag.id));
-        }
+      const demotePreviousTagQuery =
+        currentStudentTag && currentStudentTag.id !== existingTag?.id
+          ? db
+              .update(laundryTag)
+              .set({
+                status: "lost",
+                assignedByUserId: ctx.session.user.id,
+                updatedAt: now,
+              })
+              .where(eq(laundryTag.id, currentStudentTag.id))
+          : null;
 
-        if (existingTag) {
-          const [updatedTag] = await tx
+      const assignExistingTagQuery = existingTag
+        ? db
             .update(laundryTag)
             .set({
               status: "assigned",
@@ -364,31 +364,41 @@ export const appRouter = router({
               code: laundryTag.code,
               academicYear: laundryTag.academicYear,
               assignedUserId: laundryTag.assignedUserId,
-            });
+            })
+        : null;
 
-          return updatedTag;
-        }
+      const createTagQuery = db
+        .insert(laundryTag)
+        .values({
+          id: crypto.randomUUID(),
+          code: input.tagCode,
+          status: "assigned",
+          academicYear: input.academicYear,
+          assignedUserId: student.id,
+          assignedByUserId: ctx.session.user.id,
+          assignedAt: now,
+        })
+        .returning({
+          id: laundryTag.id,
+          code: laundryTag.code,
+          academicYear: laundryTag.academicYear,
+          assignedUserId: laundryTag.assignedUserId,
+        });
 
-        const [createdTag] = await tx
-          .insert(laundryTag)
-          .values({
-            id: crypto.randomUUID(),
-            code: input.tagCode,
-            status: "assigned",
-            academicYear: input.academicYear,
-            assignedUserId: student.id,
-            assignedByUserId: ctx.session.user.id,
-            assignedAt: now,
-          })
-          .returning({
-            id: laundryTag.id,
-            code: laundryTag.code,
-            academicYear: laundryTag.academicYear,
-            assignedUserId: laundryTag.assignedUserId,
-          });
-
-        return createdTag;
-      });
+      let assignedTag;
+      if (demotePreviousTagQuery && assignExistingTagQuery) {
+        const [, updatedTags] = await db.batch([demotePreviousTagQuery, assignExistingTagQuery]);
+        assignedTag = updatedTags[0] ?? null;
+      } else if (demotePreviousTagQuery) {
+        const [, createdTags] = await db.batch([demotePreviousTagQuery, createTagQuery]);
+        assignedTag = createdTags[0] ?? null;
+      } else if (assignExistingTagQuery) {
+        const [updatedTags] = await db.batch([assignExistingTagQuery]);
+        assignedTag = updatedTags[0] ?? null;
+      } else {
+        const [createdTags] = await db.batch([createTagQuery]);
+        assignedTag = createdTags[0] ?? null;
+      }
 
       return {
         tag: assignedTag,
@@ -541,41 +551,52 @@ export const appRouter = router({
         ).values(),
       );
 
-      const entries = await db.transaction(async (tx) => {
-        await tx
-          .delete(laundrySchedule)
-          .where(
-            and(
-              eq(laundrySchedule.academicYear, input.academicYear),
-              gte(laundrySchedule.serviceDate, range.start),
-              lte(laundrySchedule.serviceDate, range.end),
-            ),
-          );
+      const deleteMonthEntriesQuery = db
+        .delete(laundrySchedule)
+        .where(
+          and(
+            eq(laundrySchedule.academicYear, input.academicYear),
+            gte(laundrySchedule.serviceDate, range.start),
+            lte(laundrySchedule.serviceDate, range.end),
+          ),
+        );
 
-        if (!uniqueEntries.length) {
-          return [];
-        }
+      let entries: Array<{
+        id: string;
+        academicYear: string;
+        serviceDate: string;
+        block: string;
+        roomNumber: string;
+      }> = [];
 
-        return tx
-          .insert(laundrySchedule)
-          .values(
-            uniqueEntries.map((entry) => ({
-              id: crypto.randomUUID(),
-              academicYear: input.academicYear,
-              serviceDate: entry.serviceDate,
-              block: entry.block,
-              roomNumber: entry.roomNumber,
-              createdByUserId: ctx.session.user.id,
-            })),
-          )
-          .returning({
-            id: laundrySchedule.id,
-            academicYear: laundrySchedule.academicYear,
-            serviceDate: laundrySchedule.serviceDate,
-            block: laundrySchedule.block,
-            roomNumber: laundrySchedule.roomNumber,
-          });
-      });
+      if (!uniqueEntries.length) {
+        await db.batch([deleteMonthEntriesQuery]);
+      } else {
+        const [, insertedEntries] = await db.batch([
+          deleteMonthEntriesQuery,
+          db
+            .insert(laundrySchedule)
+            .values(
+              uniqueEntries.map((entry) => ({
+                id: crypto.randomUUID(),
+                academicYear: input.academicYear,
+                serviceDate: entry.serviceDate,
+                block: entry.block,
+                roomNumber: entry.roomNumber,
+                createdByUserId: ctx.session.user.id,
+              })),
+            )
+            .returning({
+              id: laundrySchedule.id,
+              academicYear: laundrySchedule.academicYear,
+              serviceDate: laundrySchedule.serviceDate,
+              block: laundrySchedule.block,
+              roomNumber: laundrySchedule.roomNumber,
+            }),
+        ]);
+
+        entries = insertedEntries;
+      }
 
       return {
         month: input.month,
