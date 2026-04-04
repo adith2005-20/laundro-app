@@ -13,6 +13,7 @@ export async function uploadForumImage({ base64, mimeType, fileName }: UploadFor
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
+  const normalizedFileName = fileName?.trim() ? fileName.trim() : undefined;
 
   if (Platform.OS !== "web") {
     const cookies = authClient.getCookie();
@@ -28,7 +29,7 @@ export async function uploadForumImage({ base64, mimeType, fileName }: UploadFor
     body: JSON.stringify({
       base64,
       mimeType: mimeType ?? "image/jpeg",
-      fileName: fileName ?? null,
+      ...(normalizedFileName ? { fileName: normalizedFileName } : {}),
     }),
   });
 

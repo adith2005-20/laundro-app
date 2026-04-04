@@ -19,10 +19,10 @@
     "@laundro/env": "workspace:*",
     "@trpc/server": "catalog:",
     "better-auth": "catalog:",
+    "cloudinary": "^2.7.0",
     "dotenv": "catalog:",
     "drizzle-orm": "^0.45.1",
     "hono": "catalog:",
-    "uploadthing": "^7.7.4",
     "zod": "catalog:"
   },
   "devDependencies": {
