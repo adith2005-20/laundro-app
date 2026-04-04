@@ -37,6 +37,11 @@ export const grievanceStatusEnum = pgEnum("grievance_status", [
   "resolved",
 ]);
 
+export const notificationEventTypeEnum = pgEnum("notification_event_type", [
+  "pending_drop",
+  "washed_ready",
+]);
+
 export const laundryTag = pgTable(
   "laundry_tag",
   {
@@ -101,6 +106,7 @@ export const laundryOrder = pgTable(
     tagId: text("tag_id").references(() => laundryTag.id, { onDelete: "set null" }),
     serviceDate: date("service_date").notNull(),
     clothesCount: integer("clothes_count").notNull().default(0),
+    note: text("note"),
     status: laundryOrderStatusEnum("status").notNull().default("scheduled"),
     submittedAt: timestamp("submitted_at"),
     washedAt: timestamp("washed_at"),
@@ -167,6 +173,60 @@ export const grievance = pgTable(
     index("grievance_user_idx").on(table.userId),
     index("grievance_status_idx").on(table.status),
     index("grievance_category_idx").on(table.category),
+  ],
+);
+
+export const notificationDevice = pgTable(
+  "notification_device",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    expoPushToken: text("expo_push_token").notNull().unique(),
+    active: boolean("active").notNull().default(true),
+    lastRegisteredAt: timestamp("last_registered_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("notification_device_user_idx").on(table.userId),
+    index("notification_device_active_idx").on(table.active),
+  ],
+);
+
+export const notificationDelivery = pgTable(
+  "notification_delivery",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    orderId: text("order_id").references(() => laundryOrder.id, {
+      onDelete: "cascade",
+    }),
+    serviceDate: date("service_date"),
+    eventType: notificationEventTypeEnum("event_type").notNull(),
+    dedupeKey: text("dedupe_key").notNull().unique(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    providerStatus: text("provider_status"),
+    providerTicketId: text("provider_ticket_id"),
+    errorMessage: text("error_message"),
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("notification_delivery_user_idx").on(table.userId),
+    index("notification_delivery_event_idx").on(table.eventType),
+    index("notification_delivery_service_date_idx").on(table.serviceDate),
   ],
 );
 

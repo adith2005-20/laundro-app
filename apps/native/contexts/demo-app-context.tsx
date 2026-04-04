@@ -38,6 +38,7 @@ type DemoOrder = {
   tagId: string | null;
   serviceDate: string;
   clothesCount: number;
+  note: string | null;
   status: LaundryStatus;
   submittedAt: string | null;
   washedAt: string | null;
@@ -77,6 +78,7 @@ type DemoScanEvent = {
   message: string;
   studentName: string;
   tagCode: string;
+  note: string | null;
   createdAt: string;
 };
 
@@ -161,7 +163,7 @@ type DemoAppContextValue = {
     status: GrievanceStatus;
     adminNotes?: string;
   }) => { message: string };
-  studentSetClothesCount: (input: { clothesCount: number }) => { message: string };
+  studentSetClothesCount: (input: { clothesCount: number; note?: string }) => { message: string };
   studentSetProxy: (input: { registrationNumber?: string }) => { message: string };
   studentCreateGrievance: (input: {
     category: GrievanceCategory;
@@ -402,6 +404,7 @@ function buildSeed(): DemoSeed {
         tagId: "tag-1",
         serviceDate: todayServiceDate,
         clothesCount: 6,
+        note: "Use Ezzey detergent for woolen clothes. Handle silk kurta separately.",
         status: "scheduled",
         submittedAt: null,
         washedAt: null,
@@ -414,6 +417,7 @@ function buildSeed(): DemoSeed {
         tagId: "tag-4",
         serviceDate: previousSubmissionDate,
         clothesCount: 8,
+        note: null,
         status: "submitted",
         submittedAt: nowIso(),
         washedAt: null,
@@ -426,6 +430,7 @@ function buildSeed(): DemoSeed {
         tagId: null,
         serviceDate: toIsoDate(thursdayThisWeek),
         clothesCount: 5,
+        note: "No fabric softener please.",
         status: "washed",
         submittedAt: nowIso(),
         washedAt: nowIso(),
@@ -766,6 +771,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
       },
       studentSetClothesCount(input) {
         const count = Math.max(0, Math.min(100, input.clothesCount));
+        const noteValue = input.note?.trim() || null;
         let message = "Count synced";
 
         setSeed((current) => {
@@ -798,7 +804,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
             return {
               ...current,
               orders: current.orders.map((item) =>
-                item.id === existingOrder.id ? { ...item, clothesCount: count } : item,
+                item.id === existingOrder.id ? { ...item, clothesCount: count, note: noteValue } : item,
               ),
             };
           }
@@ -811,6 +817,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
               tagId: assignedTag?.id ?? null,
               serviceDate: nextSchedule.serviceDate,
               clothesCount: count,
+              note: noteValue,
               status: "scheduled",
               submittedAt: null,
               washedAt: null,
@@ -982,6 +989,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
                   tagId: tag.id,
                   serviceDate: today,
                   clothesCount: 0,
+                  note: null,
                   status: "submitted",
                   submittedAt: nowIso(),
                   washedAt: null,
@@ -995,6 +1003,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
                 message: "Laundry submitted successfully",
                 studentName: owner.name,
                 tagCode,
+                note: existingOrder?.note ?? null,
                 createdAt: nowIso(),
               },
               ...seed.recentScans,
@@ -1025,6 +1034,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
                 message: "Laundry marked as washed",
                 studentName: owner.name,
                 tagCode,
+                note: existingOrder.note ?? null,
                 createdAt: nowIso(),
               },
               ...seed.recentScans,
@@ -1105,6 +1115,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
               message: "Laundry collected successfully",
               studentName: seed.users.find((item) => item.id === tag.assignedUserId)?.name ?? "Student",
               tagCode,
+              note: washedOrder.note ?? null,
               createdAt: nowIso(),
             },
             ...seed.recentScans,
