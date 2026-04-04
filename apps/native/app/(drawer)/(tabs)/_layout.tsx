@@ -11,6 +11,11 @@ export default function TabLayout() {
   const demo = useDemoApp();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
   const role = liveRole ?? demo.currentUser.role;
+  const activeBackground = role === "student"
+    ? theme.accentMuted
+    : role === "worker"
+      ? theme.warningMuted
+      : theme.infoMuted;
 
   const tabConfig = {
     student: {
@@ -42,33 +47,37 @@ export default function TabLayout() {
         headerShown: false,
         tabBarStyle: {
           position: "absolute",
-          left: 14,
-          right: 14,
-          bottom: 14,
-          height: 78,
+          left: 16,
+          right: 16,
+          bottom: 18,
+          height: 80,
           borderRadius: 28,
           backgroundColor: theme.tabBarBg,
           borderTopWidth: 0,
-          borderWidth: 0,
+          borderWidth: 1,
+          borderColor: theme.surfaceStroke,
           paddingTop: 10,
           paddingBottom: 10,
-          paddingHorizontal: 8,
+          paddingHorizontal: 10,
           boxShadow: theme.shadow,
         },
         tabBarActiveTintColor: theme.accent,
         tabBarInactiveTintColor: theme.textMuted,
+        tabBarActiveBackgroundColor: activeBackground,
         tabBarLabelStyle: {
           fontSize: 11,
           fontFamily: "Inter_700Bold",
+          marginTop: -1,
         },
         sceneStyle: {
           backgroundColor: theme.appBg,
         },
         tabBarItemStyle: {
           borderRadius: 20,
+          marginHorizontal: 3,
         },
         tabBarIconStyle: {
-          marginBottom: 2,
+          marginBottom: 1,
         },
       }}
     >

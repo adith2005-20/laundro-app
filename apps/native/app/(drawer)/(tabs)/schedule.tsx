@@ -1,49 +1,79 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useToast } from "heroui-native";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import * as DocumentPicker from "expo-document-picker";
-import * as FileSystem from "expo-file-system/legacy";
 
-import { AdminAccessGate } from "@/components/admin-access-gate";
-import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
+import {
+  EmptyStatePanel,
+  InlineBanner,
+  LoadingPanel,
+  MetricTile,
+  SectionHeading,
+  StatusPill,
+} from "@/components/app-primitives";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
 import { useDemoApp } from "@/contexts/demo-app-context";
 import {
-  formatMonthLabel,
-  getCurrentAcademicYear,
-  getCurrentMonthValue,
-  parseScheduleCsv,
-  type AdminScheduleEntry,
-} from "@/lib/admin-runtime";
+  formatCompactFloorLabel,
+  formatFloorLabel,
+  formatHumanDate,
+  formatHumanMonth,
+  getCurrentMonthKey,
+  getLaundryStatusLabel,
+  getLaundryStatusTone,
+  getTodayDate,
+  type LaundryStatus,
+} from "@/lib/app-runtime";
 import { authClient } from "@/lib/auth-client";
-import { formatHumanDate } from "@/lib/app-runtime";
-import { hapticError, hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
+import {
+  buildAdminFallback,
+  buildStudentFallback,
+  buildWorkerFallback,
+} from "@/lib/fallback-data";
+import { hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
 import { queryClient, trpc } from "@/utils/trpc";
+
+type BannerState = {
+  tone: "success" | "warning" | "danger" | "info";
+  title: string;
+  detail?: string;
+};
 
 function InputField({
   label,
   value,
   onChangeText,
   placeholder,
+  autoCapitalize = "characters",
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   placeholder: string;
+  autoCapitalize?: "characters" | "none" | "sentences";
 }) {
   const theme = useUITheme();
   return (
     <View style={{ gap: 8 }}>
-      <Text style={{ color: theme.textSoft }}>{label}</Text>
+      <Text
+        style={{
+          color: theme.textSoft,
+          fontSize: 12,
+          letterSpacing: 0.7,
+          textTransform: "uppercase",
+          fontFamily: "Inter_700Bold",
+        }}
+      >
+        {label}
+      </Text>
       <View
         style={{
           borderRadius: 22,
           borderCurve: "continuous",
           backgroundColor: theme.inputBg,
+          borderWidth: 1,
+          borderColor: theme.surfaceStroke,
           paddingHorizontal: 16,
           paddingVertical: 14,
         }}
@@ -53,7 +83,8 @@ function InputField({
           onChangeText={onChangeText}
           placeholder={placeholder}
           placeholderTextColor={theme.textSoft}
-          autoCapitalize="characters"
+          autoCapitalize={autoCapitalize}
+          autoCorrect={false}
           style={{ color: theme.text, fontSize: 16, fontFamily: "Inter_700Bold" }}
         />
       </View>
@@ -61,14 +92,119 @@ function InputField({
   );
 }
 
+function ActionButton({
+  label,
+  onPress,
+  tone = "accent",
+}: {
+  label: string;
+  onPress: () => void;
+  tone?: "accent" | "neutral";
+}) {
+  const theme = useUITheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      style={{
+        borderRadius: 24,
+        borderCurve: "continuous",
+        backgroundColor: tone === "accent" ? theme.accent : theme.panelAlt,
+        borderWidth: 1,
+        borderColor:
+          tone === "accent"
+            ? theme.isLight
+              ? "rgba(255,255,255,0.24)"
+              : "rgba(255,255,255,0.08)"
+            : theme.surfaceStroke,
+        alignItems: "center",
+        paddingVertical: 16,
+        paddingHorizontal: 14,
+        boxShadow: tone === "accent" ? theme.shadow : undefined,
+      }}
+    >
+      <Text
+        style={{
+          color: tone === "accent" ? "#FFFFFF" : theme.text,
+          fontFamily: "Inter_800ExtraBold",
+          fontSize: 15,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function QueueCard({
+  title,
+  subtitle,
+  meta,
+  status,
+}: {
+  title: string;
+  subtitle: string;
+  meta: string;
+  status: LaundryStatus;
+}) {
+  const theme = useUITheme();
+
+  return (
+    <View
+      style={{
+        borderRadius: 24,
+        backgroundColor: theme.panelAlt,
+        borderWidth: 1,
+        borderColor: theme.surfaceStroke,
+        padding: 16,
+        gap: 8,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <Text style={{ flex: 1, color: theme.text, fontSize: 16, fontFamily: "Inter_700Bold" }}>
+          {title}
+        </Text>
+        <StatusPill label={getLaundryStatusLabel(status)} tone={getLaundryStatusTone(status)} />
+      </View>
+      <Text style={{ color: theme.textMuted, lineHeight: 20 }}>
+        {subtitle}
+      </Text>
+      <Text style={{ color: theme.textSoft, fontSize: 12 }}>
+        {meta}
+      </Text>
+    </View>
+  );
+}
+
 export default function ScheduleScreen() {
   const theme = useUITheme();
-  const { toast } = useToast();
   const { data: session } = authClient.useSession();
   const demo = useDemoApp();
+  const fallbackSnapshot = {
+    currentUser: demo.currentUser,
+    users: demo.users,
+    tags: demo.tags,
+    schedules: demo.schedules,
+    orders: demo.orders,
+    proxies: demo.proxies,
+    grievances: demo.grievances,
+    notifications: demo.notifications,
+    recentScans: demo.recentScans,
+  };
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
   const role = liveRole ?? demo.currentUser.role;
   const isLive = !!session?.user;
+  const liveRegistrationNumber =
+    (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
+  const [count, setCount] = useState(0);
+  const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
+  const [academicYear, setAcademicYear] = useState("2026-27");
+  const [monthKey, setMonthKey] = useState(getCurrentMonthKey());
+  const [block, setBlock] = useState("A");
+  const [roomNumber, setRoomNumber] = useState("1");
+  const [serviceDate, setServiceDate] = useState(`${getCurrentMonthKey()}-01`);
+  const [draftEntries, setDraftEntries] = useState<Array<{ id: string; serviceDate: string; block: string; roomNumber: string }>>([]);
+  const [banner, setBanner] = useState<BannerState | null>(null);
+  const isValidMonthKey = /^\d{4}-\d{2}$/.test(monthKey);
 
   const studentSummary = useQuery(
     trpc.studentHomeSummary.queryOptions(undefined, {
@@ -80,73 +216,68 @@ export default function ScheduleScreen() {
       enabled: isLive && role === "student",
     }),
   );
-
-  const [count, setCount] = useState(0);
-  const [note, setNote] = useState("");
-  const [noteExpanded, setNoteExpanded] = useState(false);
-  const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
-  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
-  const [month, setMonth] = useState(getCurrentMonthValue());
-  const [csvFileName, setCsvFileName] = useState<string | null>(null);
-  const [uploadedEntries, setUploadedEntries] = useState<AdminScheduleEntry[]>([]);
-  const [adminMessage, setAdminMessage] = useState<string | null>(null);
-  const publishedAdminSchedule = useQuery(
-    trpc.adminMonthlySchedule.queryOptions(
-      {
-        academicYear,
-        month,
-      },
-      {
-        enabled: isLive && role === "admin",
-      },
-    ),
+  const adminStats = useQuery(
+    trpc.adminDashboardStats.queryOptions(undefined, {
+      enabled: isLive && role === "admin",
+    }),
   );
 
-  useEffect(() => {
-    if (isLive && studentSummary.data?.latestOrder?.clothesCount !== undefined) {
-      setCount(studentSummary.data.latestOrder.clothesCount);
-    }
-    if (isLive && studentSummary.data?.latestOrder?.note !== undefined) {
-      setNote(studentSummary.data.latestOrder.note ?? "");
-      setNoteExpanded(!!studentSummary.data.latestOrder.note);
-    }
-    if (isLive && studentSummary.data?.proxy?.proxyRegistrationNumber) {
-      setProxyRegistrationNumber(studentSummary.data.proxy.proxyRegistrationNumber);
-    }
-  }, [isLive, studentSummary.data?.latestOrder?.clothesCount, studentSummary.data?.latestOrder?.note, studentSummary.data?.proxy?.proxyRegistrationNumber]);
+  const studentFallback = buildStudentFallback(fallbackSnapshot, liveRegistrationNumber);
+  const adminFallback = buildAdminFallback(fallbackSnapshot, monthKey);
+  const workerFallback = buildWorkerFallback(fallbackSnapshot);
+  const adminStatsData = isLive && adminStats.data
+    ? { ...adminFallback.stats, ...adminStats.data }
+    : adminFallback.stats;
+  const studentSummaryData =
+    isLive && studentSummary.data ? studentSummary.data : studentFallback.summary;
+  const studentScheduleEntries =
+    isLive && studentSchedule.data ? studentSchedule.data : studentFallback.schedule;
+  const adminMonthEntries = adminFallback.monthEntries;
+  const workerBoardData = workerFallback;
+  const isStudentFallback = isLive && (!!studentSummary.error || !!studentSchedule.error);
+  const isAdminFallback = isLive;
+  const isWorkerFallback = isLive;
 
   useEffect(() => {
-    if (!isLive) {
-      const currentStudentOrders = demo.orders
-        .filter((item) => item.userId === demo.currentUser.id)
-        .sort((left, right) => right.serviceDate.localeCompare(left.serviceDate));
-      setCount(currentStudentOrders[0]?.clothesCount ?? 0);
-      const existingNote = currentStudentOrders[0]?.note ?? "";
-      setNote(existingNote);
-      setNoteExpanded(!!existingNote);
-      const proxyLink = demo.proxies.find(
-        (item) => item.ownerUserId === demo.currentUser.id && item.active,
-      );
-      const proxyUser = demo.users.find((item) => item.id === proxyLink?.proxyUserId);
-      setProxyRegistrationNumber(proxyUser?.registrationNumber ?? "");
+    if (!banner) {
+      return;
     }
-  }, [demo.currentUser.id, demo.orders, demo.proxies, demo.users, isLive]);
+
+    const timeoutId = setTimeout(() => {
+      setBanner(null);
+    }, 2600);
+
+    return () => clearTimeout(timeoutId);
+  }, [banner]);
+
+  useEffect(() => {
+    if (role !== "student") {
+      return;
+    }
+
+    setCount(studentSummaryData.latestOrder?.clothesCount ?? 0);
+    setProxyRegistrationNumber(studentSummaryData.proxy?.proxyRegistrationNumber ?? "");
+  }, [
+    role,
+    studentSummaryData.latestOrder?.clothesCount,
+    studentSummaryData.proxy?.proxyRegistrationNumber,
+  ]);
 
   const setClothesCount = useMutation(
     trpc.studentSetClothesCount.mutationOptions({
       onSuccess() {
         queryClient.invalidateQueries();
-        toast.show({
-          variant: "success",
-          label: "Count synced",
-          duration: 3000,
+        setBanner({
+          tone: "success",
+          title: "Clothes count synced",
+          detail: "The latest bag count is now saved for the upcoming cycle.",
         });
       },
       onError(error) {
-        toast.show({
-          variant: "danger",
-          label: error.message || "Count sync failed",
-          duration: 3000,
+        setBanner({
+          tone: "danger",
+          title: "Count sync failed",
+          detail: error.message,
         });
       },
     }),
@@ -154,82 +285,71 @@ export default function ScheduleScreen() {
 
   const setProxy = useMutation(
     trpc.studentSetProxy.mutationOptions({
-      async onSuccess(data) {
+      onSuccess(data) {
         queryClient.invalidateQueries();
-        await studentSummary.refetch();
-        toast.show({
-          variant: "success",
-          label: data.proxy ? "Proxy saved" : "Proxy removed",
-          duration: 3000,
+        setBanner({
+          tone: "success",
+          title: data.proxy ? "Proxy saved" : "Proxy removed",
+          detail: data.proxy
+            ? "Collection verification now includes the selected proxy."
+            : "Only the owner can collect this bag until a new proxy is added.",
         });
       },
       onError(error) {
-        toast.show({
-          variant: "danger",
-          label: error.message || "Proxy update failed",
-          duration: 3000,
+        setBanner({
+          tone: "danger",
+          title: "Proxy update failed",
+          detail: error.message,
         });
       },
     }),
   );
 
-  const saveMonthlySchedule = useMutation(
-    trpc.adminSaveMonthlySchedule.mutationOptions({
+  const createMonthlySchedule = useMutation(
+    trpc.adminCreateMonthlySchedule.mutationOptions({
       onSuccess(data) {
-        setAdminMessage(`Saved ${data.entryCount} room-day entries for ${formatMonthLabel(data.month)}`);
-        setUploadedEntries([]);
-        setCsvFileName(null);
+        setBanner({
+          tone: "success",
+          title: "Schedule published",
+          detail: `Published ${data.length} slot${data.length === 1 ? "" : "s"} to the monthly calendar.`,
+        });
+        setDraftEntries([]);
         queryClient.invalidateQueries();
+      },
+      onError(error) {
+        setBanner({
+          tone: "danger",
+          title: "Schedule publish failed",
+          detail: error.message,
+        });
       },
     }),
   );
-
-  const demoStudentSchedule = useMemo(
-    () =>
-      demo.schedules
-        .filter(
-          (item) =>
-            item.block === demo.currentUser.block && item.roomNumber === demo.currentUser.roomNumber,
-        )
-        .sort((left, right) => left.serviceDate.localeCompare(right.serviceDate)),
-    [demo.currentUser.block, demo.currentUser.roomNumber, demo.schedules],
-  );
-  const adminScheduleEntries = useMemo(
-    () =>
-      demo.schedules.filter(
-        (item) => item.academicYear === academicYear && item.serviceDate.startsWith(month),
-      ),
-    [academicYear, demo.schedules, month],
-  );
-  const publishedEntries = isLive ? publishedAdminSchedule.data ?? [] : adminScheduleEntries;
-  const previewEntries = uploadedEntries.length ? uploadedEntries : publishedEntries;
 
   function syncCount() {
     try {
       hapticImpact();
       if (!isLive) {
-        demo.studentSetClothesCount({ clothesCount: count, note: note.trim() || undefined });
+        demo.studentSetClothesCount({ clothesCount: count });
         hapticSuccess();
+        setBanner({
+          tone: "success",
+          title: "Clothes count synced",
+          detail: "The upcoming bag count was updated in demo mode.",
+        });
         return;
       }
-      setClothesCount.mutate({ clothesCount: count, note: note.trim() || undefined });
+      setClothesCount.mutate({ clothesCount: count });
     } catch (error) {
-      setAdminMessage(error instanceof Error ? error.message : "Count sync failed");
+      setBanner({
+        tone: "danger",
+        title: "Count sync failed",
+        detail: error instanceof Error ? error.message : "Unable to update the bag count.",
+      });
     }
   }
 
-  function saveProxy() {
-    const registrationNumber = proxyRegistrationNumber.trim().toUpperCase();
-
-    if (!registrationNumber) {
-      toast.show({
-        variant: "warning",
-        label: "Enter a proxy registration number",
-        duration: 3000,
-      });
-      return;
-    }
-
+  function saveProxy(registrationNumber?: string) {
     try {
       hapticImpact();
       if (!isLive) {
@@ -237,10 +357,12 @@ export default function ScheduleScreen() {
           registrationNumber,
         });
         hapticSuccess();
-        toast.show({
-          variant: "success",
-          label: "Proxy saved",
-          duration: 3000,
+        setBanner({
+          tone: "success",
+          title: registrationNumber ? "Proxy saved" : "Proxy removed",
+          detail: registrationNumber
+            ? "Demo mode will now allow this proxy to collect."
+            : "Collection access has reverted to the owner only.",
         });
         return;
       }
@@ -248,93 +370,177 @@ export default function ScheduleScreen() {
         registrationNumber,
       });
     } catch (error) {
-      setAdminMessage(error instanceof Error ? error.message : "Proxy update failed");
-    }
-  }
-
-  async function importCsvSchedule() {
-    try {
-      hapticImpact();
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ["text/csv", "text/comma-separated-values", "application/vnd.ms-excel"],
-        copyToCacheDirectory: true,
-        multiple: false,
+      setBanner({
+        tone: "danger",
+        title: "Proxy update failed",
+        detail: error instanceof Error ? error.message : "Unable to update the proxy.",
       });
-
-      if (result.canceled) {
-        return;
-      }
-
-      const asset = result.assets[0];
-      if (!asset?.uri) {
-        throw new Error("Selected file could not be read");
-      }
-
-      const raw = await FileSystem.readAsStringAsync(asset.uri);
-      const parsed = parseScheduleCsv(raw);
-
-      setMonth(parsed.month);
-      setUploadedEntries(parsed.entries);
-      setCsvFileName(asset.name ?? "schedule.csv");
-      setAdminMessage(
-        `Imported ${parsed.entries.length} schedule rows for ${formatMonthLabel(parsed.month)}`,
-      );
-      hapticSuccess();
-    } catch (error) {
-      hapticError();
-      setAdminMessage(error instanceof Error ? error.message : "CSV import failed");
     }
   }
 
-  function clearImportedCsv() {
-    setUploadedEntries([]);
-    setCsvFileName(null);
-    setAdminMessage("Removed the uploaded CSV preview");
-  }
+  function addDraftEntry(next: { serviceDate: string; block: string; roomNumber: string }) {
+    const normalized = {
+      serviceDate: next.serviceDate.trim(),
+      block: next.block.trim().toUpperCase(),
+      roomNumber: next.roomNumber.trim(),
+    };
 
-  function saveAdminSchedule() {
-    if (!uploadedEntries.length) {
-      setAdminMessage("Upload a monthly CSV before saving the schedule");
+    if (!normalized.serviceDate || !normalized.block || !normalized.roomNumber) {
+      setBanner({
+        tone: "warning",
+        title: "Complete the schedule row",
+        detail: "Date, block, and floor are required before you add a draft slot.",
+      });
       return;
     }
 
+    const duplicate = draftEntries.some(
+      (entry) =>
+        entry.serviceDate === normalized.serviceDate &&
+        entry.block === normalized.block &&
+        entry.roomNumber === normalized.roomNumber,
+    );
+
+    if (duplicate) {
+      setBanner({
+        tone: "warning",
+        title: "Draft already added",
+        detail: "That block-floor date combination is already in the publish queue.",
+      });
+      return;
+    }
+
+    setDraftEntries((current) =>
+      current.concat({
+        id: `${normalized.serviceDate}-${normalized.block}-${normalized.roomNumber}`,
+        ...normalized,
+      }),
+    );
+    setBanner({
+      tone: "info",
+      title: "Draft slot added",
+      detail: `${formatFloorLabel(normalized.block, normalized.roomNumber)} on ${normalized.serviceDate} is ready to publish.`,
+    });
+  }
+
+  function generateWeeklyDraft() {
+    const seedDate = serviceDate.trim() || `${monthKey}-01`;
+    const base = new Date(`${seedDate}T00:00:00.000Z`);
+
+    if (Number.isNaN(base.getTime())) {
+      setBanner({
+        tone: "warning",
+        title: "Pick a valid start date",
+        detail: "Use YYYY-MM-DD so the weekly generator knows where to begin.",
+      });
+      return;
+    }
+
+    const nextEntries: Array<{ id: string; serviceDate: string; block: string; roomNumber: string }> = [];
+    const cursor = new Date(base);
+
+    while (cursor.toISOString().slice(0, 7) === monthKey && nextEntries.length < 5) {
+      const nextServiceDate = cursor.toISOString().slice(0, 10);
+      nextEntries.push({
+        id: `${nextServiceDate}-${block.trim().toUpperCase()}-${roomNumber.trim()}`,
+        serviceDate: nextServiceDate,
+        block: block.trim().toUpperCase(),
+        roomNumber: roomNumber.trim(),
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 7);
+    }
+
+    nextEntries.forEach((entry) => addDraftEntry(entry));
+  }
+
+  function publishSchedule() {
     try {
       hapticImpact();
-      if (!isLive) {
-        const result = demo.adminSaveMonthlySchedule({
-          academicYear,
-          month,
-          entries: uploadedEntries,
+      if (!draftEntries.length) {
+        setBanner({
+          tone: "warning",
+          title: "No draft entries yet",
+          detail: "Add one or more floor slots before publishing the month.",
         });
-        setAdminMessage(result.message);
-        hapticSuccess();
-        setUploadedEntries([]);
-        setCsvFileName(null);
         return;
       }
 
-      saveMonthlySchedule.mutate({
+      if (!isLive) {
+        draftEntries.forEach((entry) => {
+          demo.adminPublishSchedule({
+            academicYear,
+            block: entry.block,
+            roomNumber: entry.roomNumber,
+            serviceDate: entry.serviceDate,
+          });
+        });
+        hapticSuccess();
+        setDraftEntries([]);
+        setBanner({
+          tone: "success",
+          title: "Demo schedule published",
+          detail: "The monthly floor plan was added to the demo calendar.",
+        });
+        return;
+      }
+
+      createMonthlySchedule.mutate({
         academicYear,
-        month,
-        entries: uploadedEntries,
+        entries: draftEntries.map((entry) => ({
+          serviceDate: entry.serviceDate,
+          block: entry.block,
+          roomNumber: entry.roomNumber,
+        })),
       });
     } catch (error) {
-      setAdminMessage(error instanceof Error ? error.message : "Schedule save failed");
+      setBanner({
+        tone: "danger",
+        title: "Schedule publish failed",
+        detail: error instanceof Error ? error.message : "Unable to publish the month.",
+      });
     }
   }
 
   if (role === "student") {
-    const scheduleEntries = isLive ? studentSchedule.data ?? [] : demoStudentSchedule;
+    const scheduleEntries = studentScheduleEntries;
+    const isLoadingStudent =
+      isLive &&
+      !isStudentFallback &&
+      (studentSummary.isLoading || studentSchedule.isLoading);
 
     return (
       <ScreenShell
         title="Prep and schedule"
         role="student"
+        eyebrow="Student prep"
+        subtitle="Handle the only two things you should need before drop-off: bag count and proxy access."
       >
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Counter
-          </Text>
+        {banner ? (
+          <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
+        ) : null}
+
+        {isStudentFallback ? (
+          <InlineBanner
+            tone="warning"
+            title="Showing sample prep data"
+            detail="Live student schedule or summary data is unavailable, so this screen is using hardcoded sample values."
+            icon="alert-circle-outline"
+          />
+        ) : null}
+
+        {isLoadingStudent ? (
+          <LoadingPanel
+            title="Loading prep details"
+            message="Fetching your monthly floor schedule, latest bag count, and current proxy."
+          />
+        ) : null}
+
+        <GlassPanel className="p-5" style={{ gap: 18 }}>
+          <SectionHeading
+            eyebrow="Bag prep"
+            title="Clothes counter"
+            detail="Designed for one-hand use while you pack the bag. Keep tapping and sync once."
+          />
           <View className="flex-row items-center gap-3">
             <Pressable
               onPress={() => {
@@ -342,19 +548,33 @@ export default function ScheduleScreen() {
                 setCount((current) => Math.max(0, current - 1));
               }}
               style={{
-                height: 56,
-                width: 56,
+                height: 60,
+                width: 60,
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 999,
                 backgroundColor: theme.panelAlt,
+                borderWidth: 1,
+                borderColor: theme.surfaceStroke,
               }}
             >
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black" }}>-</Text>
+              <Text style={{ color: theme.text, fontSize: 30, fontFamily: "Inter_900Black" }}>-</Text>
             </Pressable>
-            <View style={{ flex: 1, borderRadius: 28, backgroundColor: theme.panelAlt, paddingHorizontal: 16, paddingVertical: 20, alignItems: "center" }}>
-              <Text style={{ color: theme.textSoft, marginBottom: 4 }}>Count</Text>
-              <Text style={{ color: theme.text, fontSize: 42, fontFamily: "Inter_900Black" }}>{count}</Text>
+            <View
+              style={{
+                flex: 1,
+                borderRadius: 30,
+                backgroundColor: theme.panelAlt,
+                borderWidth: 1,
+                borderColor: theme.surfaceStroke,
+                paddingHorizontal: 16,
+                paddingVertical: 18,
+                alignItems: "center",
+                gap: 4,
+              }}
+            >
+              <Text style={{ color: theme.textSoft }}>Packed today</Text>
+              <Text style={{ color: theme.text, fontSize: 44, fontFamily: "Inter_900Black" }}>{count}</Text>
             </View>
             <Pressable
               onPress={() => {
@@ -362,130 +582,39 @@ export default function ScheduleScreen() {
                 setCount((current) => Math.min(100, current + 1));
               }}
               style={{
-                height: 56,
-                width: 56,
+                height: 60,
+                width: 60,
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 999,
                 backgroundColor: theme.panelAlt,
+                borderWidth: 1,
+                borderColor: theme.surfaceStroke,
               }}
             >
-              <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black" }}>+</Text>
+              <Text style={{ color: theme.text, fontSize: 30, fontFamily: "Inter_900Black" }}>+</Text>
             </Pressable>
           </View>
-
-          {/* Zomato/Swiggy-style special instructions */}
-          <Pressable
-            onPress={() => {
-              hapticSelection();
-              setNoteExpanded((prev) => !prev);
-            }}
-            style={{
-              marginTop: 16,
-              borderRadius: 20,
-              borderCurve: "continuous",
-              backgroundColor: note.trim() ? theme.accentMuted : theme.panelAlt,
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-            }}
-          >
-            <Ionicons
-              name={note.trim() ? "document-text" : "document-text-outline"}
-              size={20}
-              color={note.trim() ? theme.accentText : theme.textSoft}
-            />
-            <View style={{ flex: 1 }}>
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: note.trim() ? theme.accentText : theme.textSoft,
-                  fontFamily: "Inter_700Bold",
-                  fontSize: 14,
-                }}
-              >
-                {note.trim()
-                  ? note.trim()
-                  : "Add special instructions"}
-              </Text>
-            </View>
-            <Ionicons
-              name={noteExpanded ? "chevron-up" : "chevron-down"}
-              size={18}
-              color={note.trim() ? theme.accentText : theme.textSoft}
-            />
-          </Pressable>
-
-          {noteExpanded ? (
-            <View
-              style={{
-                marginTop: 10,
-                borderRadius: 20,
-                borderCurve: "continuous",
-                backgroundColor: theme.inputBg,
-                padding: 16,
-                gap: 8,
-              }}
-            >
-              <TextInput
-                value={note}
-                onChangeText={(text) => {
-                  if (text.length <= 500) {
-                    setNote(text);
-                  }
-                }}
-                placeholder={"e.g. Use Ezzey detergent for woolens, handle silk kurta with care..."}
-                placeholderTextColor={theme.textSoft}
-                multiline
-                numberOfLines={3}
-                style={{
-                  color: theme.text,
-                  fontSize: 15,
-                  fontFamily: "Inter_700Bold",
-                  minHeight: 72,
-                  textAlignVertical: "top",
-                }}
-              />
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                  Special care instructions for the dhobi
-                </Text>
-                <Text
-                  style={{
-                    color: note.length > 450 ? theme.accentText : theme.textMuted,
-                    fontSize: 12,
-                    fontFamily: "Inter_700Bold",
-                  }}
-                >
-                  {note.length}/500
-                </Text>
-              </View>
-            </View>
-          ) : null}
-
-          <Pressable
+          <ActionButton
+            label={setClothesCount.isPending ? "Syncing count..." : "Sync bag count"}
             onPress={syncCount}
-            style={{
-              marginTop: 16,
-              borderRadius: 24,
-              borderCurve: "continuous",
-              backgroundColor: theme.accent,
-              alignItems: "center",
-              paddingVertical: 16,
-            }}
-          >
-            <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-              {setClothesCount.isPending ? "Syncing..." : "Sync count"}
-            </Text>
-          </Pressable>
+          />
         </GlassPanel>
 
-        <GlassPanel className="p-5" style={{ gap: 16 }}>
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-            Proxy
-          </Text>
+        <GlassPanel className="p-5" style={{ gap: 18 }}>
+          <SectionHeading
+            eyebrow="Collection access"
+            title="Proxy collector"
+            detail="If someone else might collect for you, save their registration number here before the bag is washed."
+          />
+          {proxyRegistrationNumber ? (
+            <InlineBanner
+              tone="info"
+              title="Proxy active"
+              detail={`${proxyRegistrationNumber} is currently approved to collect this bag.`}
+              icon="people-outline"
+            />
+          ) : null}
           <InputField
             label="Proxy registration number"
             value={proxyRegistrationNumber}
@@ -493,293 +622,380 @@ export default function ScheduleScreen() {
             placeholder="22BCE1099"
           />
           <View className="flex-row gap-3">
-            <Pressable
-              onPress={saveProxy}
-              style={{
-                flex: 1,
-                borderRadius: 24,
-                borderCurve: "continuous",
-                backgroundColor: theme.accent,
-                alignItems: "center",
-                paddingVertical: 16,
-              }}
-            >
-              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-                {setProxy.isPending ? "Saving..." : "Save proxy"}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                hapticImpact();
-                setProxyRegistrationNumber("");
-                try {
-                  if (!isLive) {
-                    demo.studentSetProxy({ registrationNumber: undefined });
-                    hapticSuccess();
-                    toast.show({
-                      variant: "success",
-                      label: "Proxy removed",
-                      duration: 3000,
-                    });
-                    return;
-                  }
-                  setProxy.mutate({ registrationNumber: undefined });
-                } catch (error) {
-                  setAdminMessage(error instanceof Error ? error.message : "Proxy removal failed");
-                }
-              }}
-              style={{
-                flex: 1,
-                borderRadius: 24,
-                borderCurve: "continuous",
-                backgroundColor: theme.panelAlt,
-                alignItems: "center",
-                paddingVertical: 16,
-              }}
-            >
-              <Text style={{ color: theme.text, fontFamily: "Inter_800ExtraBold" }}>Remove proxy</Text>
-            </Pressable>
+            <View style={{ flex: 1 }}>
+              <ActionButton
+                label={setProxy.isPending ? "Saving..." : "Save proxy"}
+                onPress={() => saveProxy(proxyRegistrationNumber.trim() || undefined)}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <ActionButton
+                label="Remove proxy"
+                tone="neutral"
+                onPress={() => {
+                  hapticImpact();
+                  setProxyRegistrationNumber("");
+                  saveProxy(undefined);
+                }}
+              />
+            </View>
           </View>
         </GlassPanel>
 
-        <GlassPanel className="p-5">
-          <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-            Month
-          </Text>
-          <View style={{ gap: 12 }}>
-            {scheduleEntries.length ? (
-              scheduleEntries.map((entry) => (
-                <View key={entry.id} style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_700Bold" }}>{formatHumanDate(entry.serviceDate)}</Text>
-                  <Text style={{ color: theme.textSoft, marginTop: 4 }}>
-                    {entry.block} Block • Room {entry.roomNumber}
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
+            eyebrow="Calendar"
+            title="Monthly schedule"
+            detail="Floor slots published by the admin appear here automatically."
+          />
+          {scheduleEntries.length ? (
+            scheduleEntries.map((entry) => (
+              <View key={entry.id} style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16, gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_700Bold" }}>
+                    {formatHumanDate(entry.serviceDate)}
                   </Text>
+                  <StatusPill label={formatCompactFloorLabel(entry.block, entry.roomNumber)} tone="accent" />
                 </View>
-              ))
-            ) : (
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                No monthly entries yet. Ask your block admin to publish the room-wise schedule.
-              </Text>
-            )}
-          </View>
+                <Text style={{ color: theme.textMuted }}>
+                  Floor pickup slot for your hostel lane.
+                </Text>
+              </View>
+            ))
+          ) : (
+            <EmptyStatePanel
+              icon="calendar-clear-outline"
+              title="No monthly entries yet"
+              message="Ask your block admin to publish this month’s floor schedule. It will land here automatically."
+              tone="warning"
+            />
+          )}
         </GlassPanel>
       </ScreenShell>
     );
   }
 
   if (role === "admin") {
+    const monthEntries = adminMonthEntries;
+    const floorsInMonth = new Set(monthEntries.map((entry) => formatCompactFloorLabel(entry.block, entry.roomNumber)));
+
     return (
-      <AdminAccessGate role={role} title="Schedule publishing">
-        <ScreenShell
-          title="Schedule publishing"
-          role="admin"
-        >
-          {isLive && publishedAdminSchedule.isPending ? (
-            <GlassPanel className="p-5">
-              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Loading month schedule...</Text>
-            </GlassPanel>
-          ) : null}
+      <ScreenShell
+        title="Schedule builder"
+        role="admin"
+        eyebrow="Admin calendar"
+        subtitle="Compose floor slots, review the month before publishing, and keep the calendar readable for both students and dhobi staff."
+      >
+        {banner ? (
+          <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
+        ) : null}
 
-          {isLive && publishedAdminSchedule.error ? (
-            <GlassPanel className="p-5" style={{ backgroundColor: theme.panelSoft }}>
-              <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold" }}>
-                {publishedAdminSchedule.error.message}
-              </Text>
-            </GlassPanel>
-          ) : null}
+        {isAdminFallback ? (
+          <InlineBanner
+            tone="warning"
+            title="Showing sample admin planner data"
+            detail="Some admin month-planning endpoints are unavailable, so this planner is filling with hardcoded schedule and metric samples."
+            icon="alert-circle-outline"
+          />
+        ) : null}
 
-          <GlassPanel className="p-5" style={{ gap: 16 }}>
-            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-              Monthly CSV import
-            </Text>
-            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-              Upload a CSV for one month, preview the imported room-wise rows, then publish it.
-              Students and dhobi workers read directly from this schedule.
-            </Text>
+        {isLive && adminStats.isLoading ? (
+          <LoadingPanel
+            title="Loading month planner"
+            message="Fetching the current calendar and the latest admin metrics."
+          />
+        ) : null}
 
-            <InputField
-              label="Academic year"
-              value={academicYear}
-              onChangeText={setAcademicYear}
-              placeholder="2026-27"
-            />
-            <InputField
-              label="Month"
-              value={month}
-              onChangeText={setMonth}
-              placeholder="2026-04"
-            />
-            <View
-              style={{
-                borderRadius: 22,
-                borderCurve: "continuous",
-                backgroundColor: theme.panelAlt,
-                padding: 16,
-                gap: 8,
-              }}
-            >
-              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
-                Required CSV columns
-              </Text>
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                `serviceDate`, `block`, and either `roomNumber` or `roomStart` + `roomEnd`
-              </Text>
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                Supported date formats: `YYYY-MM-DD` or `DD/MM/YYYY`
-              </Text>
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                Room ranges are expanded during import. Example with one room column:
-                `serviceDate,block,roomNumber` then `2026-04-07,A,101-301`
-              </Text>
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                Example with range columns: `serviceDate,block,roomStart,roomEnd` then
-                `2026-04-07,A,101,301`
-              </Text>
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
+            eyebrow="Draft composer"
+            title="Build the month"
+            detail="Add one floor slot at a time or generate a weekly lane from a single seed date."
+          />
+          <View className="flex-row gap-3">
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Academic year"
+                value={academicYear}
+                onChangeText={setAcademicYear}
+                placeholder="2026-27"
+                autoCapitalize="none"
+              />
             </View>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Upload schedule CSV"
-              onPress={() => {
-                void importCsvSchedule();
-              }}
-              style={{
-                borderRadius: 24,
-                borderCurve: "continuous",
-                backgroundColor: theme.accent,
-                alignItems: "center",
-                paddingVertical: 16,
-              }}
-            >
-              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-                Upload CSV
-              </Text>
-            </Pressable>
-          </GlassPanel>
-
-          <GlassPanel className="p-5">
-            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 14 }}>
-              Imported file
-            </Text>
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Month"
+                value={monthKey}
+                onChangeText={setMonthKey}
+                placeholder="2026-04"
+                autoCapitalize="none"
+              />
+            </View>
+          </View>
+          <View className="flex-row gap-3">
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Service date"
+                value={serviceDate}
+                onChangeText={setServiceDate}
+                placeholder={`${monthKey}-07`}
+                autoCapitalize="none"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <InputField label="Block" value={block} onChangeText={setBlock} placeholder="A" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Floor"
+                value={roomNumber}
+                onChangeText={setRoomNumber}
+                placeholder="1"
+                autoCapitalize="none"
+              />
+            </View>
+          </View>
+          <View className="flex-row gap-3">
+            <View style={{ flex: 1 }}>
+              <ActionButton
+                label="Add one slot"
+                onPress={() => addDraftEntry({ serviceDate, block, roomNumber })}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <ActionButton
+                label="Generate weekly lane"
+                tone="neutral"
+                onPress={generateWeeklyDraft}
+              />
+            </View>
+          </View>
+          {draftEntries.length ? (
             <View style={{ gap: 10 }}>
-              {csvFileName ? (
-                <>
-                  <View
-                    style={{
-                      borderRadius: 22,
-                      backgroundColor: theme.panelAlt,
-                      padding: 14,
-                      gap: 6,
-                    }}
-                  >
-                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{csvFileName}</Text>
-                    <Text style={{ color: theme.textSoft }}>
-                      {uploadedEntries.length} rows ready for {formatMonthLabel(month)}
+              {draftEntries.map((entry) => (
+                <View
+                  key={entry.id}
+                  style={{
+                    borderRadius: 22,
+                    backgroundColor: theme.panelAlt,
+                    padding: 14,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                      {formatFloorLabel(entry.block, entry.roomNumber)}
+                    </Text>
+                    <Text style={{ color: theme.textMuted }}>
+                      {entry.serviceDate}
                     </Text>
                   </View>
                   <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear uploaded CSV"
-                    onPress={clearImportedCsv}
+                    onPress={() =>
+                      setDraftEntries((current) => current.filter((item) => item.id !== entry.id))
+                    }
                     style={{
-                      borderRadius: 20,
+                      borderRadius: 999,
                       backgroundColor: theme.panelBg,
-                      alignItems: "center",
-                      paddingVertical: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
                     }}
                   >
-                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Clear import</Text>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>Remove</Text>
                   </Pressable>
-                </>
-              ) : (
-                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                  No CSV uploaded yet. Pick a monthly schedule file to preview it here.
+                </View>
+              ))}
+            </View>
+          ) : null}
+          <ActionButton
+            label={createMonthlySchedule.isPending ? "Publishing..." : "Publish draft month"}
+            onPress={publishSchedule}
+          />
+        </GlassPanel>
+
+        <View className="flex-row gap-3">
+          <MetricTile
+            label="This month"
+            value={String(monthEntries.length)}
+            detail={`${formatHumanMonth(isValidMonthKey ? monthKey : getCurrentMonthKey())} entries already published.`}
+            tone="accent"
+            icon="calendar-outline"
+          />
+          <MetricTile
+            label="Unique floor lanes"
+            value={String(floorsInMonth.size)}
+            detail="Distinct block-floor combinations active this month."
+            tone="info"
+            icon="grid-outline"
+          />
+        </View>
+
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
+            eyebrow="Published"
+            title="Live monthly calendar"
+            detail="Review what students and workers are already seeing for this month."
+          />
+          {monthEntries.length ? (
+            monthEntries.map((entry) => (
+              <View key={entry.id} style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16, gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_700Bold" }}>
+                    {formatHumanDate(entry.serviceDate)}
+                  </Text>
+                  <StatusPill label={formatCompactFloorLabel(entry.block, entry.roomNumber)} tone="accent" />
+                </View>
+                <Text style={{ color: theme.textMuted }}>
+                  {entry.academicYear} academic year slot.
                 </Text>
-              )}
-            </View>
-          </GlassPanel>
-
-          <GlassPanel className="p-5">
-            <View style={{ gap: 8, marginBottom: 16 }}>
-              <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-                Calendar preview
-              </Text>
-              <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-                {csvFileName
-                  ? `${formatMonthLabel(month)} from the uploaded CSV.`
-                  : `${formatMonthLabel(month)} currently published on the system.`}
-              </Text>
-            </View>
-            <AdminScheduleCalendar month={month} entries={previewEntries} />
-          </GlassPanel>
-
-          <GlassPanel className="p-5" style={{ gap: 14 }}>
-            <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-              Publish month
-            </Text>
-            <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-              Saving replaces the currently published entries for this academic year and month with
-              the uploaded CSV rows.
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Save ${formatMonthLabel(month)} schedule`}
-              onPress={saveAdminSchedule}
-              style={{
-                borderRadius: 24,
-                borderCurve: "continuous",
-                backgroundColor: theme.accent,
-                alignItems: "center",
-                paddingVertical: 16,
-              }}
-            >
-              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_800ExtraBold", fontSize: 16 }}>
-                {saveMonthlySchedule.isPending ? "Saving..." : "Save uploaded month"}
-              </Text>
-            </Pressable>
-            {adminMessage ? (
-              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{adminMessage}</Text>
-            ) : null}
-          </GlassPanel>
-        </ScreenShell>
-      </AdminAccessGate>
+              </View>
+            ))
+          ) : (
+            <EmptyStatePanel
+              icon="calendar-clear-outline"
+              title="This month is empty"
+              message="Start with a single floor lane or generate weekly entries to seed the month."
+              tone="warning"
+            />
+          )}
+        </GlassPanel>
+      </ScreenShell>
     );
   }
+
+  const workerQueue = workerBoardData.queue;
+  const awaitingDropOff = workerQueue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
+  const inWash = workerQueue.filter((item) => item.orderStatus === "submitted");
+  const readyRack = workerQueue.filter((item) => item.orderStatus === "washed");
+  const collected = workerQueue.filter((item) => item.orderStatus === "collected");
 
   return (
     <ScreenShell
       title="Worker operations"
       role="worker"
+      eyebrow="Worker queue"
+      subtitle="Use this board as the shift checklist: what still needs the first scan, what is in wash, and what is ready on the rack."
     >
-      <GlassPanel className="p-5">
-        <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-          Today
-        </Text>
-        <View style={{ gap: 12 }}>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-            1. Student arrives with bag. Worker scans the barcode to mark the bag submitted.
-          </Text>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-            2. After washing and drying, worker scans the same tag again to mark it washed.
-          </Text>
-          <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-            3. Student or proxy later scans the tag from their side to collect the bag.
-          </Text>
-        </View>
+      {isWorkerFallback ? (
+        <InlineBanner
+          tone="warning"
+          title="Showing sample worker queue data"
+          detail="The live worker board is unavailable, so this screen is showing hardcoded queue examples."
+          icon="alert-circle-outline"
+        />
+      ) : null}
+
+      <InlineBanner
+        tone="info"
+        title="Fast-path workflow"
+        detail="Run high-speed scanning from the Scan tab. This board is the quieter planning surface beside it."
+        icon="scan-outline"
+      />
+
+      <View className="flex-row gap-3">
+        <MetricTile
+          label="Awaiting drop-off"
+          value={String(awaitingDropOff.length)}
+          detail="Students scheduled today who still need the first scan."
+          tone="warning"
+          icon="hourglass-outline"
+        />
+        <MetricTile
+          label="Ready on rack"
+          value={String(readyRack.length)}
+          detail="Bag has been washed and is now collectible."
+          tone="success"
+          icon="checkmark-done-outline"
+        />
+      </View>
+
+      <GlassPanel className="p-5" style={{ gap: 16 }}>
+        <SectionHeading
+          eyebrow="Needs first scan"
+          title="Drop-off queue"
+          detail="These floors are due today but are still waiting for the initial bag acceptance scan."
+        />
+        {awaitingDropOff.length ? (
+          awaitingDropOff.map((item) => (
+            <QueueCard
+              key={`${item.studentId}-${item.block}-${item.roomNumber}`}
+              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              subtitle={item.tagCode ? `${item.tagCode} • ${item.registrationNumber ?? "No reg no"}` : "No active tag assigned yet"}
+              meta="Waiting for submission scan"
+              status="scheduled"
+            />
+          ))
+        ) : (
+          <EmptyStatePanel
+            icon="checkmark-circle-outline"
+            title="Drop-off queue is clear"
+            message="Every currently scheduled bag has already crossed the first scan."
+            tone="success"
+          />
+        )}
       </GlassPanel>
 
-      <GlassPanel className="p-5">
-        <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold", marginBottom: 16 }}>
-          Tags
-        </Text>
-        <View style={{ gap: 12 }}>
-          {demo.tags.map((tag) => (
-            <View key={tag.id} style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16 }}>
-              <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>{tag.code}</Text>
-              <Text style={{ color: theme.textSoft, marginTop: 4 }}>{tag.status}</Text>
-            </View>
-          ))}
-        </View>
+      <GlassPanel className="p-5" style={{ gap: 16 }}>
+        <SectionHeading
+          eyebrow="Needs second scan"
+          title="Wash-return queue"
+          detail="These bags have been accepted already and still need the washed scan."
+        />
+        {inWash.length ? (
+          inWash.map((item) => (
+            <QueueCard
+              key={`${item.studentId}-${item.block}-${item.roomNumber}`}
+              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              subtitle={`${item.tagCode ?? "No tag"} • ${item.clothesCount} clothes planned`}
+              meta="Waiting for washed scan"
+              status="submitted"
+            />
+          ))
+        ) : (
+          <EmptyStatePanel
+            icon="water-outline"
+            title="Wash-return queue is clear"
+            message="No bags are currently stuck between submission and washed."
+            tone="info"
+          />
+        )}
+      </GlassPanel>
+
+      <GlassPanel className="p-5" style={{ gap: 16 }}>
+        <SectionHeading
+          eyebrow="Rack status"
+          title="Ready for collection"
+          detail="Bags already washed and visible to the student side as ready."
+        />
+        {readyRack.length ? (
+          readyRack.map((item) => (
+            <QueueCard
+              key={`${item.studentId}-${item.block}-${item.roomNumber}`}
+              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              subtitle={`${item.tagCode ?? "No tag"} • ${item.registrationNumber ?? "No reg no"}`}
+              meta="Student or proxy can now collect"
+              status="washed"
+            />
+          ))
+        ) : (
+          <EmptyStatePanel
+            icon="shirt-outline"
+            title="No bags on the ready rack"
+            message="As soon as the second scan happens, those bags show up here."
+            tone="neutral"
+          />
+        )}
+        {collected.length ? (
+          <InlineBanner
+            tone="success"
+            title={`${collected.length} bag${collected.length > 1 ? "s" : ""} already collected`}
+            detail="Collected bags are out of the active queue for the rest of the shift."
+            icon="archive-outline"
+          />
+        ) : null}
       </GlassPanel>
     </ScreenShell>
   );

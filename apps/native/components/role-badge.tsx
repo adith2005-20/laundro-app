@@ -6,27 +6,19 @@ type RoleBadgeProps = {
   role: "student" | "worker" | "admin";
 };
 
-const roleStyles = {
-  student: {
-    backgroundColor: "#FFE9EF",
-    textColor: "#B4234A",
-    label: "Student",
-  },
-  worker: {
-    backgroundColor: "#FFF1DE",
-    textColor: "#A35A00",
-    label: "Worker",
-  },
-  admin: {
-    backgroundColor: "#E7F7F0",
-    textColor: "#156F52",
-    label: "Admin",
-  },
+const roleLabels = {
+  student: "Student",
+  worker: "Worker",
+  admin: "Admin",
 } as const;
 
 export function RoleBadge({ role }: RoleBadgeProps) {
   const theme = useUITheme();
-  const style = roleStyles[role];
+  const colors = role === "student"
+    ? { backgroundColor: theme.accentMuted, textColor: theme.accentText }
+    : role === "worker"
+      ? { backgroundColor: theme.warningMuted, textColor: theme.warning }
+      : { backgroundColor: theme.infoMuted, textColor: theme.info };
 
   return (
     <View
@@ -34,17 +26,21 @@ export function RoleBadge({ role }: RoleBadgeProps) {
         paddingHorizontal: 12,
         paddingVertical: 7,
         borderRadius: 999,
-        backgroundColor: theme.isLight ? style.backgroundColor : theme.panelAlt,
+        backgroundColor: colors.backgroundColor,
+        borderWidth: 1,
+        borderColor: theme.isLight ? "rgba(28, 19, 12, 0.06)" : "rgba(255,255,255,0.08)",
       }}
     >
       <Text
         style={{
-          color: theme.isLight ? style.textColor : theme.textMuted,
+          color: colors.textColor,
           fontFamily: "Inter_700Bold",
-          fontSize: 13,
+          fontSize: 12,
+          letterSpacing: 0.5,
+          textTransform: "uppercase",
         }}
       >
-        {style.label}
+        {roleLabels[role]}
       </Text>
     </View>
   );

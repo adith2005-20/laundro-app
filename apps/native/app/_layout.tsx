@@ -18,6 +18,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { AppThemeProvider } from "@/contexts/app-theme-context";
 import { DemoAppProvider } from "@/contexts/demo-app-context";
+import { AppNotificationsProvider } from "@/contexts/notifications-context";
 import { queryClient } from "@/utils/trpc";
 
 export const unstable_settings = {
@@ -112,7 +113,9 @@ export default function Layout() {
                 }}
               >
                 <DemoAppProvider>
-                  <AppBootstrap />
+                  <AppNotificationsProvider>
+                    <AppBootstrap />
+                  </AppNotificationsProvider>
                 </DemoAppProvider>
               </HeroUINativeProvider>
             </AppThemeProvider>
