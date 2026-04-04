@@ -82,12 +82,18 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="forum"
+        name="forum/index"
         options={{
           title: tabConfig.forum.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
             <Ionicons name={tabConfig.forum.icon} size={size} color={color} />
           ),
+        }}
+      />
+      <Tabs.Screen
+        name="forum/[postId]"
+        options={{
+          href: null,
         }}
       />
       <Tabs.Screen

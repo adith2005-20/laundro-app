@@ -6,9 +6,10 @@ import { authClient } from "@/lib/auth-client";
 type UploadForumImageInput = {
   base64: string;
   mimeType?: string | null;
+  fileName?: string | null;
 };
 
-export async function uploadForumImage({ base64, mimeType }: UploadForumImageInput) {
+export async function uploadForumImage({ base64, mimeType, fileName }: UploadForumImageInput) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -27,6 +28,7 @@ export async function uploadForumImage({ base64, mimeType }: UploadForumImageInp
     body: JSON.stringify({
       base64,
       mimeType: mimeType ?? "image/jpeg",
+      fileName: fileName ?? null,
     }),
   });
 
