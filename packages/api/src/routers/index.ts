@@ -2,6 +2,8 @@ import { db } from "@laundro/db";
 import { USER_ROLES } from "@laundro/db/roles";
 import { user } from "@laundro/db/schema/auth";
 import {
+  forumPost,
+  forumReply,
   grievance,
   laundryOrder,
   laundryProxy,
@@ -336,20 +338,20 @@ export const appRouter = router({
         .orderBy(desc(laundryTag.assignedAt))
         .limit(1);
 
-      const assignedTag = await db.transaction(async (tx) => {
-        if (currentStudentTag && currentStudentTag.id !== existingTag?.id) {
-          await tx
-            .update(laundryTag)
-            .set({
-              status: "lost",
-              assignedByUserId: ctx.session.user.id,
-              updatedAt: now,
-            })
-            .where(eq(laundryTag.id, currentStudentTag.id));
-        }
+      const demotePreviousTagQuery =
+        currentStudentTag && currentStudentTag.id !== existingTag?.id
+          ? db
+              .update(laundryTag)
+              .set({
+                status: "lost",
+                assignedByUserId: ctx.session.user.id,
+                updatedAt: now,
+              })
+              .where(eq(laundryTag.id, currentStudentTag.id))
+          : null;
 
-        if (existingTag) {
-          const [updatedTag] = await tx
+      const assignExistingTagQuery = existingTag
+        ? db
             .update(laundryTag)
             .set({
               status: "assigned",
@@ -365,31 +367,41 @@ export const appRouter = router({
               code: laundryTag.code,
               academicYear: laundryTag.academicYear,
               assignedUserId: laundryTag.assignedUserId,
-            });
+            })
+        : null;
 
-          return updatedTag;
-        }
+      const createTagQuery = db
+        .insert(laundryTag)
+        .values({
+          id: crypto.randomUUID(),
+          code: input.tagCode,
+          status: "assigned",
+          academicYear: input.academicYear,
+          assignedUserId: student.id,
+          assignedByUserId: ctx.session.user.id,
+          assignedAt: now,
+        })
+        .returning({
+          id: laundryTag.id,
+          code: laundryTag.code,
+          academicYear: laundryTag.academicYear,
+          assignedUserId: laundryTag.assignedUserId,
+        });
 
-        const [createdTag] = await tx
-          .insert(laundryTag)
-          .values({
-            id: crypto.randomUUID(),
-            code: input.tagCode,
-            status: "assigned",
-            academicYear: input.academicYear,
-            assignedUserId: student.id,
-            assignedByUserId: ctx.session.user.id,
-            assignedAt: now,
-          })
-          .returning({
-            id: laundryTag.id,
-            code: laundryTag.code,
-            academicYear: laundryTag.academicYear,
-            assignedUserId: laundryTag.assignedUserId,
-          });
-
-        return createdTag;
-      });
+      let assignedTag;
+      if (demotePreviousTagQuery && assignExistingTagQuery) {
+        const [, updatedTags] = await db.batch([demotePreviousTagQuery, assignExistingTagQuery]);
+        assignedTag = updatedTags[0] ?? null;
+      } else if (demotePreviousTagQuery) {
+        const [, createdTags] = await db.batch([demotePreviousTagQuery, createTagQuery]);
+        assignedTag = createdTags[0] ?? null;
+      } else if (assignExistingTagQuery) {
+        const [updatedTags] = await db.batch([assignExistingTagQuery]);
+        assignedTag = updatedTags[0] ?? null;
+      } else {
+        const [createdTags] = await db.batch([createTagQuery]);
+        assignedTag = createdTags[0] ?? null;
+      }
 
       return {
         tag: assignedTag,
@@ -542,41 +554,52 @@ export const appRouter = router({
         ).values(),
       );
 
-      const entries = await db.transaction(async (tx) => {
-        await tx
-          .delete(laundrySchedule)
-          .where(
-            and(
-              eq(laundrySchedule.academicYear, input.academicYear),
-              gte(laundrySchedule.serviceDate, range.start),
-              lte(laundrySchedule.serviceDate, range.end),
-            ),
-          );
+      const deleteMonthEntriesQuery = db
+        .delete(laundrySchedule)
+        .where(
+          and(
+            eq(laundrySchedule.academicYear, input.academicYear),
+            gte(laundrySchedule.serviceDate, range.start),
+            lte(laundrySchedule.serviceDate, range.end),
+          ),
+        );
 
-        if (!uniqueEntries.length) {
-          return [];
-        }
+      let entries: Array<{
+        id: string;
+        academicYear: string;
+        serviceDate: string;
+        block: string;
+        roomNumber: string;
+      }> = [];
 
-        return tx
-          .insert(laundrySchedule)
-          .values(
-            uniqueEntries.map((entry) => ({
-              id: crypto.randomUUID(),
-              academicYear: input.academicYear,
-              serviceDate: entry.serviceDate,
-              block: entry.block,
-              roomNumber: entry.roomNumber,
-              createdByUserId: ctx.session.user.id,
-            })),
-          )
-          .returning({
-            id: laundrySchedule.id,
-            academicYear: laundrySchedule.academicYear,
-            serviceDate: laundrySchedule.serviceDate,
-            block: laundrySchedule.block,
-            roomNumber: laundrySchedule.roomNumber,
-          });
-      });
+      if (!uniqueEntries.length) {
+        await db.batch([deleteMonthEntriesQuery]);
+      } else {
+        const [, insertedEntries] = await db.batch([
+          deleteMonthEntriesQuery,
+          db
+            .insert(laundrySchedule)
+            .values(
+              uniqueEntries.map((entry) => ({
+                id: crypto.randomUUID(),
+                academicYear: input.academicYear,
+                serviceDate: entry.serviceDate,
+                block: entry.block,
+                roomNumber: entry.roomNumber,
+                createdByUserId: ctx.session.user.id,
+              })),
+            )
+            .returning({
+              id: laundrySchedule.id,
+              academicYear: laundrySchedule.academicYear,
+              serviceDate: laundrySchedule.serviceDate,
+              block: laundrySchedule.block,
+              roomNumber: laundrySchedule.roomNumber,
+            }),
+        ]);
+
+        entries = insertedEntries;
+      }
 
       return {
         month: input.month,
@@ -1017,6 +1040,130 @@ export const appRouter = router({
         });
 
       return created;
+    }),
+  forumList: protectedProcedure.query(async () => {
+    const posts = await db
+      .select({
+        id: forumPost.id,
+        title: forumPost.title,
+        description: forumPost.description,
+        proofImageUrl: forumPost.proofImageUrl,
+        createdAt: forumPost.createdAt,
+        updatedAt: forumPost.updatedAt,
+        author: {
+          id: user.id,
+          name: user.name,
+          role: user.role,
+        },
+      })
+      .from(forumPost)
+      .innerJoin(user, eq(forumPost.userId, user.id))
+      .orderBy(desc(forumPost.createdAt));
+
+    const replies = await db
+      .select({
+        id: forumReply.id,
+        postId: forumReply.postId,
+        body: forumReply.body,
+        createdAt: forumReply.createdAt,
+        updatedAt: forumReply.updatedAt,
+        author: {
+          id: user.id,
+          name: user.name,
+          role: user.role,
+        },
+      })
+      .from(forumReply)
+      .innerJoin(user, eq(forumReply.userId, user.id))
+      .orderBy(asc(forumReply.createdAt));
+
+    return posts.map((post) => ({
+      ...post,
+      replies: replies.filter((reply) => reply.postId === post.id),
+    }));
+  }),
+  forumCreatePost: protectedProcedure
+    .input(
+      z.object({
+        title: z.string().trim().min(3).max(120),
+        description: z.string().trim().min(10).max(2000),
+        proofImageUrl: z.string().trim().url().nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [created] = await db
+        .insert(forumPost)
+        .values({
+          id: crypto.randomUUID(),
+          userId: ctx.session.user.id,
+          title: input.title,
+          description: input.description,
+          proofImageUrl: input.proofImageUrl ?? null,
+        })
+        .returning({
+          id: forumPost.id,
+          title: forumPost.title,
+          description: forumPost.description,
+          proofImageUrl: forumPost.proofImageUrl,
+          createdAt: forumPost.createdAt,
+          updatedAt: forumPost.updatedAt,
+        });
+
+      return {
+        ...created,
+        author: {
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+          role: ctx.session.user.role,
+        },
+        replies: [],
+      };
+    }),
+  forumReplyToPost: protectedProcedure
+    .input(
+      z.object({
+        postId: z.string().min(1),
+        body: z.string().trim().min(2).max(1000),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [post] = await db
+        .select({ id: forumPost.id })
+        .from(forumPost)
+        .where(eq(forumPost.id, input.postId))
+        .limit(1);
+
+      if (!post) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Forum post not found",
+        });
+      }
+
+      const [created] = await db
+        .insert(forumReply)
+        .values({
+          id: crypto.randomUUID(),
+          postId: input.postId,
+          userId: ctx.session.user.id,
+          body: input.body,
+        })
+        .returning({
+          id: forumReply.id,
+          postId: forumReply.postId,
+          body: forumReply.body,
+          createdAt: forumReply.createdAt,
+          updatedAt: forumReply.updatedAt,
+        });
+
+      return {
+        ...created,
+        author: {
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+          role: ctx.session.user.role,
+        },
+      };
     }),
   workerScanLaundry: workerProcedure
     .input(

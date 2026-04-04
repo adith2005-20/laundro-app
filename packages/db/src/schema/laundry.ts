@@ -171,6 +171,52 @@ export const grievance = pgTable(
   ],
 );
 
+export const forumPost = pgTable(
+  "forum_post",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    proofImageUrl: text("proof_image_url"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("forum_post_user_idx").on(table.userId),
+    index("forum_post_created_at_idx").on(table.createdAt),
+  ],
+);
+
+export const forumReply = pgTable(
+  "forum_reply",
+  {
+    id: text("id").primaryKey(),
+    postId: text("post_id")
+      .notNull()
+      .references(() => forumPost.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("forum_reply_post_idx").on(table.postId),
+    index("forum_reply_user_idx").on(table.userId),
+    index("forum_reply_created_at_idx").on(table.createdAt),
+  ],
+);
+
 export const laundryTagRelations = relations(laundryTag, ({ one, many }) => ({
   assignedUser: one(user, {
     fields: [laundryTag.assignedUserId],
@@ -219,6 +265,25 @@ export const laundryProxyRelations = relations(laundryProxy, ({ one }) => ({
 export const grievanceRelations = relations(grievance, ({ one }) => ({
   user: one(user, {
     fields: [grievance.userId],
+    references: [user.id],
+  }),
+}));
+
+export const forumPostRelations = relations(forumPost, ({ one, many }) => ({
+  user: one(user, {
+    fields: [forumPost.userId],
+    references: [user.id],
+  }),
+  replies: many(forumReply),
+}));
+
+export const forumReplyRelations = relations(forumReply, ({ one }) => ({
+  post: one(forumPost, {
+    fields: [forumReply.postId],
+    references: [forumPost.id],
+  }),
+  user: one(user, {
+    fields: [forumReply.userId],
     references: [user.id],
   }),
 }));
