@@ -5,7 +5,7 @@
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
-    "dev": "expo start --clear",
+    "dev": "expo start --tunnel --clear",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "prebuild": "expo prebuild",
@@ -19,6 +19,7 @@
     "@gorhom/bottom-sheet": "^5",
     "@laundro/api": "workspace:*",
     "@laundro/env": "workspace:*",
+    "@lottiefiles/dotlottie-react": "^0.18.9",
     "@react-navigation/drawer": "^7.3.9",
     "@react-navigation/elements": "^2.8.1",
     "@tanstack/react-form": "^1.28.0",

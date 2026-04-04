@@ -1,0 +1,43 @@
+import { env } from "@laundro/env/native";
+import { Platform } from "react-native";
+
+import { authClient } from "@/lib/auth-client";
+
+type UploadForumImageInput = {
+  base64: string;
+  mimeType?: string | null;
+};
+
+export async function uploadForumImage({ base64, mimeType }: UploadForumImageInput) {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  if (Platform.OS !== "web") {
+    const cookies = authClient.getCookie();
+    if (cookies) {
+      headers.Cookie = cookies;
+    }
+  }
+
+  const response = await fetch(`${env.EXPO_PUBLIC_SERVER_URL}/api/uploads/forum-image`, {
+    method: "POST",
+    headers,
+    credentials: Platform.OS === "web" ? "include" : "omit",
+    body: JSON.stringify({
+      base64,
+      mimeType: mimeType ?? "image/jpeg",
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Image upload failed");
+  }
+
+  const payload = (await response.json()) as { imageUrl?: string };
+  if (!payload.imageUrl) {
+    throw new Error("Image upload did not return a URL");
+  }
+
+  return payload.imageUrl;
+}

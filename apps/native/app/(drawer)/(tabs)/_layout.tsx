@@ -15,18 +15,21 @@ export default function TabLayout() {
   const tabConfig = {
     student: {
       index: { title: "Home", icon: "home" as const },
+      forum: { title: "Forum", icon: "chatbubbles" as const },
       scanner: { title: "Collect", icon: "scan" as const },
       schedule: { title: "Schedule", icon: "calendar-clear" as const },
       profile: { title: "Profile", icon: "person-circle" as const },
     },
     worker: {
       index: { title: "Board", icon: "grid" as const },
+      forum: { title: "Forum", icon: "chatbubbles" as const },
       scanner: { title: "Scan", icon: "scan" as const },
       schedule: { title: "Ops", icon: "layers" as const },
       profile: { title: "Account", icon: "person-circle" as const },
     },
     admin: {
       index: { title: "Overview", icon: "stats-chart" as const },
+      forum: { title: "Forum", icon: "chatbubbles" as const },
       scanner: { title: "Assign", icon: "barcode" as const },
       schedule: { title: "Calendar", icon: "calendar-clear" as const },
       profile: { title: "Admin", icon: "shield-checkmark" as const },
@@ -75,6 +78,15 @@ export default function TabLayout() {
           title: tabConfig.index.title,
           tabBarIcon: ({ color, size }: { color: string; size: number }) => (
             <Ionicons name={tabConfig.index.icon} size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="forum"
+        options={{
+          title: tabConfig.forum.title,
+          tabBarIcon: ({ color, size }: { color: string; size: number }) => (
+            <Ionicons name={tabConfig.forum.icon} size={size} color={color} />
           ),
         }}
       />
