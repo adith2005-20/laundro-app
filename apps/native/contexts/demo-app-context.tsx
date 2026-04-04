@@ -80,6 +80,23 @@ type DemoScanEvent = {
   createdAt: string;
 };
 
+type DemoForumReply = {
+  id: string;
+  postId: string;
+  userId: string;
+  body: string;
+  createdAt: string;
+};
+
+type DemoForumPost = {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  proofImageUrl: string | null;
+  createdAt: string;
+};
+
 type DemoSeed = {
   users: DemoUser[];
   tags: DemoTag[];
@@ -87,6 +104,8 @@ type DemoSeed = {
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
+  forumPosts: DemoForumPost[];
+  forumReplies: DemoForumReply[];
   notifications: DemoNotification[];
   recentScans: DemoScanEvent[];
   currentUserId: string;
@@ -100,6 +119,8 @@ type DemoAppContextValue = {
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
+  forumPosts: DemoForumPost[];
+  forumReplies: DemoForumReply[];
   notifications: DemoNotification[];
   recentScans: DemoScanEvent[];
   switchPersona: (userId: string) => void;
@@ -123,6 +144,18 @@ type DemoAppContextValue = {
   }) => {
     message: string;
   };
+  adminSaveMonthlySchedule: (input: {
+    academicYear: string;
+    month: string;
+    entries: Array<{
+      serviceDate: string;
+      block: string;
+      roomNumber: string;
+    }>;
+  }) => {
+    message: string;
+    entryCount: number;
+  };
   adminUpdateGrievanceStatus: (input: {
     grievanceId: string;
     status: GrievanceStatus;
@@ -134,6 +167,15 @@ type DemoAppContextValue = {
     category: GrievanceCategory;
     title: string;
     description: string;
+  }) => { message: string };
+  createForumPost: (input: {
+    title: string;
+    description: string;
+    proofImageUrl?: string | null;
+  }) => { message: string };
+  replyToForumPost: (input: {
+    postId: string;
+    body: string;
   }) => { message: string };
   workerScanLaundry: (input: { tagCode: string }) => {
     message: string;
@@ -165,9 +207,22 @@ function buildSeed(): DemoSeed {
 
   const ownerId = "student-owner";
   const proxyId = "student-proxy";
+  const secondStudentId = "student-second";
+  const thirdStudentId = "student-third";
   const workerId = "worker-1";
   const adminId = "admin-1";
   const todayServiceDate = toIsoDate(today);
+  const currentMonth = today.getMonth();
+  const currentYear = today.getFullYear();
+  const mondayThisWeek = addDays(today, today.getDay() === 0 ? -6 : 1 - today.getDay());
+  const thursdayThisWeek = addDays(mondayThisWeek, 3);
+  const nextMonday = addDays(mondayThisWeek, 7);
+  const nextThursday = addDays(thursdayThisWeek, 7);
+  const secondWeekMonday = addDays(nextMonday, 7);
+  const secondWeekThursday = addDays(nextThursday, 7);
+  const previousSubmissionDate = toIsoDate(
+    new Date(Date.UTC(currentYear, currentMonth, Math.max(1, today.getDate() - 4))),
+  );
 
   return {
     users: [
@@ -188,6 +243,24 @@ function buildSeed(): DemoSeed {
         registrationNumber: "22BCE1099",
         block: "A",
         roomNumber: "118",
+      },
+      {
+        id: secondStudentId,
+        name: "Ishaan Batra",
+        email: "ishaan@laundro.demo",
+        role: "student",
+        registrationNumber: "22BCE1012",
+        block: "A",
+        roomNumber: "102",
+      },
+      {
+        id: thirdStudentId,
+        name: "Nisha Kapoor",
+        email: "nisha@laundro.demo",
+        role: "student",
+        registrationNumber: "22BCE1108",
+        block: "B",
+        roomNumber: "203",
       },
       {
         id: workerId,
@@ -225,6 +298,30 @@ function buildSeed(): DemoSeed {
         assignedUserId: null,
         assignedAt: null,
       },
+      {
+        id: "tag-3",
+        code: "LDR-2026-003",
+        academicYear,
+        status: "unassigned",
+        assignedUserId: null,
+        assignedAt: null,
+      },
+      {
+        id: "tag-4",
+        code: "LDR-2026-004",
+        academicYear,
+        status: "assigned",
+        assignedUserId: secondStudentId,
+        assignedAt: nowIso(),
+      },
+      {
+        id: "tag-5",
+        code: "LDR-2026-005",
+        academicYear,
+        status: "lost",
+        assignedUserId: thirdStudentId,
+        assignedAt: nowIso(),
+      },
     ],
     schedules: [
       {
@@ -235,18 +332,67 @@ function buildSeed(): DemoSeed {
         roomNumber: "101",
       },
       {
-        id: "schedule-next",
+        id: "schedule-next-owner",
         academicYear,
-        serviceDate: toIsoDate(addDays(today, 7)),
+        serviceDate: toIsoDate(nextMonday),
         block: "A",
         roomNumber: "101",
       },
       {
-        id: "schedule-proxy",
+        id: "schedule-proxy-1",
         academicYear,
-        serviceDate: toIsoDate(addDays(today, 2)),
+        serviceDate: toIsoDate(thursdayThisWeek),
         block: "A",
         roomNumber: "118",
+      },
+      {
+        id: "schedule-proxy-2",
+        academicYear,
+        serviceDate: toIsoDate(nextThursday),
+        block: "A",
+        roomNumber: "118",
+      },
+      {
+        id: "schedule-room-102-1",
+        academicYear,
+        serviceDate: toIsoDate(mondayThisWeek),
+        block: "A",
+        roomNumber: "102",
+      },
+      {
+        id: "schedule-room-102-2",
+        academicYear,
+        serviceDate: toIsoDate(nextMonday),
+        block: "A",
+        roomNumber: "102",
+      },
+      {
+        id: "schedule-room-203-1",
+        academicYear,
+        serviceDate: toIsoDate(thursdayThisWeek),
+        block: "B",
+        roomNumber: "203",
+      },
+      {
+        id: "schedule-room-101-3",
+        academicYear,
+        serviceDate: toIsoDate(secondWeekMonday),
+        block: "A",
+        roomNumber: "101",
+      },
+      {
+        id: "schedule-room-118-3",
+        academicYear,
+        serviceDate: toIsoDate(secondWeekThursday),
+        block: "A",
+        roomNumber: "118",
+      },
+      {
+        id: "schedule-room-203-2",
+        academicYear,
+        serviceDate: toIsoDate(secondWeekThursday),
+        block: "B",
+        roomNumber: "203",
       },
     ],
     orders: [
@@ -259,6 +405,30 @@ function buildSeed(): DemoSeed {
         status: "scheduled",
         submittedAt: null,
         washedAt: null,
+        collectedAt: null,
+        collectedByUserId: null,
+      },
+      {
+        id: "order-2",
+        userId: secondStudentId,
+        tagId: "tag-4",
+        serviceDate: previousSubmissionDate,
+        clothesCount: 8,
+        status: "submitted",
+        submittedAt: nowIso(),
+        washedAt: null,
+        collectedAt: null,
+        collectedByUserId: null,
+      },
+      {
+        id: "order-3",
+        userId: proxyId,
+        tagId: null,
+        serviceDate: toIsoDate(thursdayThisWeek),
+        clothesCount: 5,
+        status: "washed",
+        submittedAt: nowIso(),
+        washedAt: nowIso(),
         collectedAt: null,
         collectedByUserId: null,
       },
@@ -282,7 +452,39 @@ function buildSeed(): DemoSeed {
         adminNotes: "Worker checking rack inventory.",
         createdAt: nowIso(),
       },
+      {
+        id: "grievance-2",
+        userId: secondStudentId,
+        category: "general",
+        title: "Pickup delayed",
+        description: "The room 102 pickup happened late during the previous cycle.",
+        status: "open",
+        adminNotes: null,
+        createdAt: nowIso(),
+      },
+      {
+        id: "grievance-3",
+        userId: thirdStudentId,
+        category: "missing_clothes",
+        title: "Towel missing",
+        description: "Grey towel has not been returned after the March batch.",
+        status: "open",
+        adminNotes: null,
+        createdAt: nowIso(),
+      },
+      {
+        id: "grievance-4",
+        userId: proxyId,
+        category: "general",
+        title: "Proxy scan issue",
+        description: "Collection scanner did not accept the proxy the first time.",
+        status: "resolved",
+        adminNotes: "Resolved after proxy table sync.",
+        createdAt: nowIso(),
+      },
     ],
+    forumPosts: [],
+    forumReplies: [],
     notifications: [],
     recentScans: [],
     currentUserId: ownerId,
@@ -307,6 +509,8 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
       orders: seed.orders,
       proxies: seed.proxies,
       grievances: seed.grievances,
+      forumPosts: seed.forumPosts,
+      forumReplies: seed.forumReplies,
       notifications: seed.notifications,
       recentScans: seed.recentScans,
       switchPersona(userId) {
@@ -321,41 +525,75 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
       adminAssignTag(input) {
         const registrationNumber = input.registrationNumber.trim().toUpperCase();
         const tagCode = input.tagCode.trim().toUpperCase();
-        const student = seed.users.find(
-          (item) => item.registrationNumber === registrationNumber && item.role === "student",
-        );
-        if (!student) {
-          throw new Error("Student not found for that registration number");
-        }
+        let message = "Tag assigned";
 
-        const existingTag = seed.tags.find((item) => item.code === tagCode);
-        const nextTags = existingTag
-          ? seed.tags.map((item) =>
-              item.id === existingTag.id
-                ? {
-                    ...item,
-                    assignedUserId: student.id,
-                    status: "assigned" as const,
-                    academicYear: input.academicYear,
-                    assignedAt: nowIso(),
-                  }
-                : item,
-            )
-          : seed.tags.concat({
-              id: `tag-${seed.tags.length + 1}`,
-              code: tagCode,
-              academicYear: input.academicYear,
-              status: "assigned",
-              assignedUserId: student.id,
-              assignedAt: nowIso(),
-            });
+        setSeed((current) => {
+          const student = current.users.find(
+            (item) => item.registrationNumber === registrationNumber && item.role === "student",
+          );
+          if (!student) {
+            throw new Error("Student not found for that registration number");
+          }
 
-        setSeed((current) => ({
-          ...current,
-          tags: nextTags,
-        }));
+          const existingTag = current.tags.find((item) => item.code === tagCode);
+          if (
+            existingTag?.status === "assigned" &&
+            existingTag.assignedUserId &&
+            existingTag.assignedUserId !== student.id
+          ) {
+            throw new Error("This tag is already mapped to another student");
+          }
 
-        return { message: `${tagCode} assigned to ${student.name}` };
+          const currentActiveTag = current.tags.find(
+            (item) =>
+              item.assignedUserId === student.id &&
+              item.academicYear === input.academicYear &&
+              item.status === "assigned" &&
+              item.code !== tagCode,
+          );
+
+          message = `${tagCode} assigned to ${student.name}`;
+          if (currentActiveTag) {
+            message = `${tagCode} assigned to ${student.name}. Previous tag ${currentActiveTag.code} archived as lost.`;
+          }
+
+          const baseTags = current.tags.map((item) => {
+            if (currentActiveTag && item.id === currentActiveTag.id) {
+              return {
+                ...item,
+                status: "lost" as const,
+              };
+            }
+
+            if (existingTag && item.id === existingTag.id) {
+              return {
+                ...item,
+                assignedUserId: student.id,
+                status: "assigned" as const,
+                academicYear: input.academicYear,
+                assignedAt: nowIso(),
+              };
+            }
+
+            return item;
+          });
+
+          return {
+            ...current,
+            tags: existingTag
+              ? baseTags
+              : baseTags.concat({
+                  id: `tag-${current.tags.length + 1}`,
+                  code: tagCode,
+                  academicYear: input.academicYear,
+                  status: "assigned",
+                  assignedUserId: student.id,
+                  assignedAt: nowIso(),
+                }),
+          };
+        });
+
+        return { message };
       },
       adminReplaceLostTag(input) {
         const registrationNumber = input.registrationNumber.trim().toUpperCase();
@@ -474,6 +712,38 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         });
 
         return { message };
+      },
+      adminSaveMonthlySchedule(input) {
+        const normalizedMonth = input.month.trim();
+        const normalizedEntries = Array.from(
+          new Map(
+            input.entries.map((entry) => [
+              `${entry.serviceDate}:${entry.block.trim().toUpperCase()}:${entry.roomNumber.trim()}`,
+              {
+                id: `schedule-generated-${entry.serviceDate}-${entry.block.trim().toUpperCase()}-${entry.roomNumber.trim()}`,
+                academicYear: input.academicYear,
+                serviceDate: entry.serviceDate,
+                block: entry.block.trim().toUpperCase(),
+                roomNumber: entry.roomNumber.trim(),
+              },
+            ]),
+          ).values(),
+        );
+
+        setSeed((current) => ({
+          ...current,
+          schedules: current.schedules
+            .filter(
+              (item) =>
+                item.academicYear !== input.academicYear || !item.serviceDate.startsWith(normalizedMonth),
+            )
+            .concat(normalizedEntries),
+        }));
+
+        return {
+          message: `Saved ${normalizedEntries.length} schedule entries for ${normalizedMonth}`,
+          entryCount: normalizedEntries.length,
+        };
       },
       adminUpdateGrievanceStatus(input) {
         let message = "Ticket updated";
@@ -618,6 +888,45 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         }));
 
         return { message: "Issue submitted" };
+      },
+      createForumPost(input) {
+        setSeed((current) => ({
+          ...current,
+          forumPosts: [
+            {
+              id: `forum-post-${current.forumPosts.length + 1}`,
+              userId: current.currentUserId,
+              title: input.title.trim(),
+              description: input.description.trim(),
+              proofImageUrl: input.proofImageUrl?.trim() || null,
+              createdAt: nowIso(),
+            },
+            ...current.forumPosts,
+          ],
+        }));
+
+        return { message: "Forum post published" };
+      },
+      replyToForumPost(input) {
+        setSeed((current) => {
+          const post = current.forumPosts.find((item) => item.id === input.postId);
+          if (!post) {
+            throw new Error("Forum post not found");
+          }
+
+          return {
+            ...current,
+            forumReplies: current.forumReplies.concat({
+              id: `forum-reply-${current.forumReplies.length + 1}`,
+              postId: input.postId,
+              userId: current.currentUserId,
+              body: input.body.trim(),
+              createdAt: nowIso(),
+            }),
+          };
+        });
+
+        return { message: "Reply added" };
       },
       workerScanLaundry(input) {
         const tagCode = input.tagCode.trim().toUpperCase();

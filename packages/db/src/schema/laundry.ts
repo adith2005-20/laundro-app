@@ -37,11 +37,6 @@ export const grievanceStatusEnum = pgEnum("grievance_status", [
   "resolved",
 ]);
 
-export const notificationEventTypeEnum = pgEnum("notification_event_type", [
-  "pending_drop",
-  "washed_ready",
-]);
-
 export const laundryTag = pgTable(
   "laundry_tag",
   {
@@ -175,16 +170,16 @@ export const grievance = pgTable(
   ],
 );
 
-export const notificationDevice = pgTable(
-  "notification_device",
+export const forumPost = pgTable(
+  "forum_post",
   {
     id: text("id").primaryKey(),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    expoPushToken: text("expo_push_token").notNull().unique(),
-    active: boolean("active").notNull().default(true),
-    lastRegisteredAt: timestamp("last_registered_at").defaultNow().notNull(),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    proofImageUrl: text("proof_image_url"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -192,30 +187,22 @@ export const notificationDevice = pgTable(
       .notNull(),
   },
   (table) => [
-    index("notification_device_user_idx").on(table.userId),
-    index("notification_device_active_idx").on(table.active),
+    index("forum_post_user_idx").on(table.userId),
+    index("forum_post_created_at_idx").on(table.createdAt),
   ],
 );
 
-export const notificationDelivery = pgTable(
-  "notification_delivery",
+export const forumReply = pgTable(
+  "forum_reply",
   {
     id: text("id").primaryKey(),
+    postId: text("post_id")
+      .notNull()
+      .references(() => forumPost.id, { onDelete: "cascade" }),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    orderId: text("order_id").references(() => laundryOrder.id, {
-      onDelete: "cascade",
-    }),
-    serviceDate: date("service_date"),
-    eventType: notificationEventTypeEnum("event_type").notNull(),
-    dedupeKey: text("dedupe_key").notNull().unique(),
-    title: text("title").notNull(),
     body: text("body").notNull(),
-    providerStatus: text("provider_status"),
-    providerTicketId: text("provider_ticket_id"),
-    errorMessage: text("error_message"),
-    sentAt: timestamp("sent_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -223,9 +210,9 @@ export const notificationDelivery = pgTable(
       .notNull(),
   },
   (table) => [
-    index("notification_delivery_user_idx").on(table.userId),
-    index("notification_delivery_event_idx").on(table.eventType),
-    index("notification_delivery_service_date_idx").on(table.serviceDate),
+    index("forum_reply_post_idx").on(table.postId),
+    index("forum_reply_user_idx").on(table.userId),
+    index("forum_reply_created_at_idx").on(table.createdAt),
   ],
 );
 
@@ -277,6 +264,25 @@ export const laundryProxyRelations = relations(laundryProxy, ({ one }) => ({
 export const grievanceRelations = relations(grievance, ({ one }) => ({
   user: one(user, {
     fields: [grievance.userId],
+    references: [user.id],
+  }),
+}));
+
+export const forumPostRelations = relations(forumPost, ({ one, many }) => ({
+  user: one(user, {
+    fields: [forumPost.userId],
+    references: [user.id],
+  }),
+  replies: many(forumReply),
+}));
+
+export const forumReplyRelations = relations(forumReply, ({ one }) => ({
+  post: one(forumPost, {
+    fields: [forumReply.postId],
+    references: [forumPost.id],
+  }),
+  user: one(user, {
+    fields: [forumReply.userId],
     references: [user.id],
   }),
 }));
