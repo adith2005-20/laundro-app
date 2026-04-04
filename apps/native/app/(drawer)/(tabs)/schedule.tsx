@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 
@@ -79,6 +80,8 @@ export default function ScheduleScreen() {
   );
 
   const [count, setCount] = useState(0);
+  const [note, setNote] = useState("");
+  const [noteExpanded, setNoteExpanded] = useState(false);
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
   const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
   const [month, setMonth] = useState(getCurrentMonthValue());
@@ -101,10 +104,14 @@ export default function ScheduleScreen() {
     if (isLive && studentSummary.data?.latestOrder?.clothesCount !== undefined) {
       setCount(studentSummary.data.latestOrder.clothesCount);
     }
+    if (isLive && studentSummary.data?.latestOrder?.note !== undefined) {
+      setNote(studentSummary.data.latestOrder.note ?? "");
+      setNoteExpanded(!!studentSummary.data.latestOrder.note);
+    }
     if (isLive && studentSummary.data?.proxy?.proxyRegistrationNumber) {
       setProxyRegistrationNumber(studentSummary.data.proxy.proxyRegistrationNumber);
     }
-  }, [isLive, studentSummary.data?.latestOrder?.clothesCount, studentSummary.data?.proxy?.proxyRegistrationNumber]);
+  }, [isLive, studentSummary.data?.latestOrder?.clothesCount, studentSummary.data?.latestOrder?.note, studentSummary.data?.proxy?.proxyRegistrationNumber]);
 
   useEffect(() => {
     if (!isLive) {
@@ -112,6 +119,9 @@ export default function ScheduleScreen() {
         .filter((item) => item.userId === demo.currentUser.id)
         .sort((left, right) => right.serviceDate.localeCompare(left.serviceDate));
       setCount(currentStudentOrders[0]?.clothesCount ?? 0);
+      const existingNote = currentStudentOrders[0]?.note ?? "";
+      setNote(existingNote);
+      setNoteExpanded(!!existingNote);
       const proxyLink = demo.proxies.find(
         (item) => item.ownerUserId === demo.currentUser.id && item.active,
       );
@@ -171,11 +181,11 @@ export default function ScheduleScreen() {
     try {
       hapticImpact();
       if (!isLive) {
-        demo.studentSetClothesCount({ clothesCount: count });
+        demo.studentSetClothesCount({ clothesCount: count, note: note.trim() || undefined });
         hapticSuccess();
         return;
       }
-      setClothesCount.mutate({ clothesCount: count });
+      setClothesCount.mutate({ clothesCount: count, note: note.trim() || undefined });
     } catch (error) {
       setAdminMessage(error instanceof Error ? error.message : "Count sync failed");
     }
@@ -320,6 +330,98 @@ export default function ScheduleScreen() {
               <Text style={{ color: theme.text, fontSize: 28, fontFamily: "Inter_900Black" }}>+</Text>
             </Pressable>
           </View>
+
+          {/* Zomato/Swiggy-style special instructions */}
+          <Pressable
+            onPress={() => {
+              hapticSelection();
+              setNoteExpanded((prev) => !prev);
+            }}
+            style={{
+              marginTop: 16,
+              borderRadius: 20,
+              borderCurve: "continuous",
+              backgroundColor: note.trim() ? theme.accentMuted : theme.panelAlt,
+              paddingHorizontal: 16,
+              paddingVertical: 14,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <Ionicons
+              name={note.trim() ? "document-text" : "document-text-outline"}
+              size={20}
+              color={note.trim() ? theme.accentText : theme.textSoft}
+            />
+            <View style={{ flex: 1 }}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: note.trim() ? theme.accentText : theme.textSoft,
+                  fontFamily: "Inter_700Bold",
+                  fontSize: 14,
+                }}
+              >
+                {note.trim()
+                  ? note.trim()
+                  : "Add special instructions"}
+              </Text>
+            </View>
+            <Ionicons
+              name={noteExpanded ? "chevron-up" : "chevron-down"}
+              size={18}
+              color={note.trim() ? theme.accentText : theme.textSoft}
+            />
+          </Pressable>
+
+          {noteExpanded ? (
+            <View
+              style={{
+                marginTop: 10,
+                borderRadius: 20,
+                borderCurve: "continuous",
+                backgroundColor: theme.inputBg,
+                padding: 16,
+                gap: 8,
+              }}
+            >
+              <TextInput
+                value={note}
+                onChangeText={(text) => {
+                  if (text.length <= 500) {
+                    setNote(text);
+                  }
+                }}
+                placeholder={"e.g. Use Ezzey detergent for woolens, handle silk kurta with care..."}
+                placeholderTextColor={theme.textSoft}
+                multiline
+                numberOfLines={3}
+                style={{
+                  color: theme.text,
+                  fontSize: 15,
+                  fontFamily: "Inter_700Bold",
+                  minHeight: 72,
+                  textAlignVertical: "top",
+                }}
+              />
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                  Special care instructions for the dhobi
+                </Text>
+                <Text
+                  style={{
+                    color: note.length > 450 ? theme.accentText : theme.textMuted,
+                    fontSize: 12,
+                    fontFamily: "Inter_700Bold",
+                  }}
+                >
+                  {note.length}/500
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
           <Pressable
             onPress={syncCount}
             style={{

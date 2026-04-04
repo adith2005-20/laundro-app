@@ -131,6 +131,7 @@ async function getLatestOrderForUser(userId: string) {
       id: laundryOrder.id,
       serviceDate: laundryOrder.serviceDate,
       clothesCount: laundryOrder.clothesCount,
+      note: laundryOrder.note,
       status: laundryOrder.status,
       submittedAt: laundryOrder.submittedAt,
       washedAt: laundryOrder.washedAt,
@@ -857,6 +858,7 @@ export const appRouter = router({
     .input(
       z.object({
         clothesCount: z.number().int().min(0).max(100),
+        note: z.string().max(500).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -882,11 +884,14 @@ export const appRouter = router({
         )
         .limit(1);
 
+      const noteValue = input.note?.trim() || null;
+
       const [order] = existingOrder
         ? await db
             .update(laundryOrder)
             .set({
               clothesCount: input.clothesCount,
+              note: noteValue,
               updatedAt: new Date(),
             })
             .where(eq(laundryOrder.id, existingOrder.id))
@@ -894,6 +899,7 @@ export const appRouter = router({
               id: laundryOrder.id,
               serviceDate: laundryOrder.serviceDate,
               clothesCount: laundryOrder.clothesCount,
+              note: laundryOrder.note,
               status: laundryOrder.status,
             })
         : await db
@@ -904,12 +910,14 @@ export const appRouter = router({
               tagId: assignedTag?.id ?? null,
               serviceDate: nextSchedule.serviceDate,
               clothesCount: input.clothesCount,
+              note: noteValue,
               status: "scheduled",
             })
             .returning({
               id: laundryOrder.id,
               serviceDate: laundryOrder.serviceDate,
               clothesCount: laundryOrder.clothesCount,
+              note: laundryOrder.note,
               status: laundryOrder.status,
             });
 
@@ -1220,6 +1228,7 @@ export const appRouter = router({
           id: laundryOrder.id,
           status: laundryOrder.status,
           clothesCount: laundryOrder.clothesCount,
+          note: laundryOrder.note,
         })
         .from(laundryOrder)
         .where(
@@ -1254,6 +1263,7 @@ export const appRouter = router({
           message: "Laundry submitted successfully",
           order: createdOrder,
           student: owner,
+          note: null,
           shouldNotifyStudent: false,
         };
       }
@@ -1279,6 +1289,7 @@ export const appRouter = router({
           message: "Laundry submitted successfully",
           order: submittedOrder,
           student: owner,
+          note: existingOrder.note ?? null,
           shouldNotifyStudent: false,
         };
       }
@@ -1303,6 +1314,7 @@ export const appRouter = router({
           message: "Laundry marked as washed",
           order: washedOrder,
           student: owner,
+          note: existingOrder.note ?? null,
           shouldNotifyStudent: true,
         };
       }
@@ -1313,6 +1325,7 @@ export const appRouter = router({
           message: "Laundry is already marked as washed",
           order: existingOrder,
           student: owner,
+          note: existingOrder.note ?? null,
           shouldNotifyStudent: false,
         };
       }

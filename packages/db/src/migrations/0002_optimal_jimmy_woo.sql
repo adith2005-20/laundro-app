@@ -1,0 +1,1 @@
+ALTER TABLE "laundry_order" ADD COLUMN "note" text;

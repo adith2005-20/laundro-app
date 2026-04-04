@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AdminAccessGate } from "@/components/admin-access-gate";
 import { AdminActivityChart } from "@/components/admin-activity-chart";
@@ -86,6 +87,7 @@ export default function HomeScreen() {
     const nextDate = isLive ? summary?.nextSchedule?.serviceDate : demoSchedule?.serviceDate;
     const tagCode = isLive ? summary?.tag?.code : demoTag?.code;
     const clothesCount = isLive ? summary?.latestOrder?.clothesCount : demoLatestOrder?.clothesCount;
+    const orderNote = isLive ? summary?.latestOrder?.note : demoLatestOrder?.note;
     const registrationNumber = isLive
       ? summary?.profile.registrationNumber
       : demo.currentUser.registrationNumber;
@@ -154,6 +156,15 @@ export default function HomeScreen() {
                 {registrationNumber ?? "Missing"}
               </Text>
             </View>
+            {orderNote ? (
+              <View style={{ borderRadius: 24, backgroundColor: theme.accentMuted, padding: 16, flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+                <Ionicons name="document-text" size={18} color={theme.accentText} style={{ marginTop: 2 }} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold", fontSize: 13, marginBottom: 4 }}>Special instructions</Text>
+                  <Text style={{ color: theme.text, fontSize: 14, lineHeight: 20 }}>{orderNote}</Text>
+                </View>
+              </View>
+            ) : null}
           </View>
         </GlassPanel>
 
@@ -224,6 +235,12 @@ export default function HomeScreen() {
                   </Text>
                   <Text style={{ color: theme.textSoft, marginTop: 4 }}>{scan.tagCode}</Text>
                   <Text style={{ color: theme.textMuted, marginTop: 8 }}>{scan.message}</Text>
+                  {scan.note ? (
+                    <View style={{ borderRadius: 16, backgroundColor: theme.accentMuted, padding: 10, marginTop: 8, flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                      <Ionicons name="document-text" size={14} color={theme.accentText} style={{ marginTop: 1 }} />
+                      <Text style={{ color: theme.text, fontSize: 13, lineHeight: 18, flex: 1 }}>{scan.note}</Text>
+                    </View>
+                  ) : null}
                 </View>
               ))
             ) : (
