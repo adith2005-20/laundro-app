@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import * as ImagePicker from "expo-image-picker";
 import { router, type Href } from "expo-router";
+import { useToast } from "heroui-native";
 import { useMemo, useState } from "react";
 import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from "react-native";
 
@@ -133,6 +134,7 @@ export default function ForumFeedScreen() {
   const theme = useUITheme();
   const demo = useDemoApp();
   const { data: session } = authClient.useSession();
+  const { toast } = useToast();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
   const role = liveRole ?? demo.currentUser.role;
   const isLive = !!session?.user;
@@ -151,12 +153,25 @@ export default function ForumFeedScreen() {
 
   const createPost = useMutation(
     trpc.forumCreatePost.mutationOptions({
-      onSuccess() {
+      async onSuccess() {
         setTitle("");
         setDescription("");
         setSelectedImageUrl(null);
         setSelectedImagePreviewUrl(null);
-        queryClient.invalidateQueries();
+        await queryClient.invalidateQueries(trpc.forumList.queryFilter());
+        await forumQuery.refetch();
+        toast.show({
+          variant: "success",
+          label: "Thread published",
+          duration: 3000,
+        });
+      },
+      onError(error) {
+        toast.show({
+          variant: "danger",
+          label: error.message || "Unable to publish thread",
+          duration: 3000,
+        });
       },
     }),
   );
@@ -203,50 +218,59 @@ export default function ForumFeedScreen() {
   }
 
   async function openMediaPicker(source: "library" | "camera") {
-    const result = source === "camera"
-      ? await ImagePicker.launchCameraAsync({
-          mediaTypes: ["images"],
-          allowsEditing: true,
-          aspect: [4, 4],
-          quality: 0.7,
-          base64: true,
-        })
-      : await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ["images"],
-          allowsEditing: true,
-          aspect: [4, 4],
-          quality: 0.7,
-          base64: true,
-        });
-
-    if (result.canceled || !result.assets?.length) {
-      return;
-    }
-
-    const asset = result.assets[0];
-    const previewUrl = asset.uri;
-
-    if (!asset.base64) {
-      throw new Error("Unable to read image data");
-    }
-
-    setUploadingImage(true);
     try {
-      if (isLive) {
-        const uploadedUrl = await uploadForumImage({
-          base64: asset.base64,
-          mimeType: asset.mimeType,
-          fileName: asset.fileName ?? undefined,
-        });
-        setSelectedImageUrl(uploadedUrl);
-        setSelectedImagePreviewUrl(previewUrl);
-      } else {
-        const dataUrl = `data:${asset.mimeType ?? "image/jpeg"};base64,${asset.base64}`;
-        setSelectedImageUrl(dataUrl);
-        setSelectedImagePreviewUrl(dataUrl);
+      const result = source === "camera"
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ["images"],
+            allowsEditing: true,
+            aspect: [4, 4],
+            quality: 0.7,
+            base64: true,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ["images"],
+            allowsEditing: true,
+            aspect: [4, 4],
+            quality: 0.7,
+            base64: true,
+          });
+
+      if (result.canceled || !result.assets?.length) {
+        return;
       }
-    } finally {
+
+      const asset = result.assets[0];
+      const previewUrl = asset.uri;
+
+      if (!asset.base64) {
+        throw new Error("Unable to read image data");
+      }
+
+      setUploadingImage(true);
+      try {
+        if (isLive) {
+          const uploadedUrl = await uploadForumImage({
+            base64: asset.base64,
+            mimeType: asset.mimeType,
+            fileName: asset.fileName ?? undefined,
+          });
+          setSelectedImageUrl(uploadedUrl);
+          setSelectedImagePreviewUrl(previewUrl);
+        } else {
+          const dataUrl = `data:${asset.mimeType ?? "image/jpeg"};base64,${asset.base64}`;
+          setSelectedImageUrl(dataUrl);
+          setSelectedImagePreviewUrl(dataUrl);
+        }
+      } finally {
+        setUploadingImage(false);
+      }
+    } catch (error) {
       setUploadingImage(false);
+      toast.show({
+        variant: "danger",
+        label: error instanceof Error ? error.message : "Unable to upload image",
+        duration: 3000,
+      });
     }
   }
 
@@ -258,7 +282,30 @@ export default function ForumFeedScreen() {
   function submitPost() {
     const trimmedTitle = title.trim();
     const trimmedDescription = description.trim();
-    if (trimmedTitle.length < 3 || trimmedDescription.length < 10) {
+    if (trimmedTitle.length < 3) {
+      toast.show({
+        variant: "danger",
+        label: "Title must be at least 3 characters",
+        duration: 3000,
+      });
+      return;
+    }
+
+    if (trimmedDescription.length < 10) {
+      toast.show({
+        variant: "danger",
+        label: "Description must be at least 10 characters",
+        duration: 3000,
+      });
+      return;
+    }
+
+    if (uploadingImage) {
+      toast.show({
+        variant: "warning",
+        label: "Wait for the image upload to finish",
+        duration: 3000,
+      });
       return;
     }
 
@@ -279,6 +326,11 @@ export default function ForumFeedScreen() {
     setTitle("");
     setDescription("");
     clearSelectedImage();
+    toast.show({
+      variant: "success",
+      label: "Thread published",
+      duration: 3000,
+    });
   }
 
   return (
@@ -345,8 +397,16 @@ export default function ForumFeedScreen() {
           label={createPost.isPending ? "Posting..." : "Publish thread"}
           onPress={submitPost}
           loading={createPost.isPending}
-          disabled={uploadingImage || !selectedImageUrl}
+          disabled={uploadingImage}
         />
+        {createPost.isPending ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <ActivityIndicator color={theme.accent} />
+            <Text style={{ color: theme.textMuted, fontFamily: "Inter_700Bold" }}>
+              Publishing thread...
+            </Text>
+          </View>
+        ) : null}
       </GlassPanel>
 
       <GlassPanel className="p-5">
@@ -360,6 +420,14 @@ export default function ForumFeedScreen() {
         >
           Threads
         </Text>
+        {isLive && forumQuery.isRefetching ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 16 }}>
+            <ActivityIndicator color={theme.accent} />
+            <Text style={{ color: theme.textMuted, fontFamily: "Inter_700Bold" }}>
+              Refreshing threads...
+            </Text>
+          </View>
+        ) : null}
         <View style={{ gap: 14 }}>
           {posts.length ? (
             posts.map((post) => (

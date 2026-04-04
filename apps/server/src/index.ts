@@ -6,13 +6,34 @@ import { env } from "@laundro/env/server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import { UTApi, UTFile } from "uploadthing/server";
 import { z } from "zod";
 
+async function configureCloudinary() {
+  const cloudName = env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = env.CLOUDINARY_API_KEY;
+  const apiSecret = env.CLOUDINARY_API_SECRET;
+
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error(
+      "Missing Cloudinary configuration. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET.",
+    );
+  }
+
+  // Cloudinary auto-parses CLOUDINARY_URL on import. Ignore it when explicit fields are present.
+  delete process.env.CLOUDINARY_URL;
+
+  const { v2: cloudinary } = await import("cloudinary");
+  cloudinary.config({
+    cloud_name: cloudName,
+    api_key: apiKey,
+    api_secret: apiSecret,
+    secure: true,
+  });
+
+  return cloudinary;
+}
+
 const app = new Hono();
-const utapi = new UTApi({
-  token: env.UPLOADTHING_TOKEN,
-});
 const allowedOrigins = env.CORS_ORIGIN.split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
@@ -81,28 +102,26 @@ app.post("/api/uploads/forum-image", async (c) => {
   }
 
   try {
+    const cloudinary = await configureCloudinary();
+
     const extension = getExtensionFromMimeType(payload.data.mimeType);
     const safeBaseName = (payload.data.fileName ?? `forum-${Date.now()}`)
       .replace(/\.[^.]+$/, "")
       .replace(/[^a-zA-Z0-9-_]/g, "-")
       .slice(0, 80);
     const fileName = `${safeBaseName || "forum-image"}-${crypto.randomUUID()}.${extension}`;
-    const base64 = payload.data.base64.includes(",")
-      ? (payload.data.base64.split(",").at(-1) ?? payload.data.base64)
-      : payload.data.base64;
-    const file = new UTFile([Buffer.from(base64, "base64")], fileName, {
-      lastModified: Date.now(),
+    const dataUri = payload.data.base64.startsWith("data:")
+      ? payload.data.base64
+      : `data:${payload.data.mimeType};base64,${payload.data.base64}`;
+    const result = await cloudinary.uploader.upload(dataUri, {
+      folder: env.CLOUDINARY_UPLOAD_FOLDER ?? "laundro/forum",
+      public_id: fileName.replace(/\.[^.]+$/, ""),
+      resource_type: "image",
+      overwrite: false,
     });
-    const result = await utapi.uploadFiles(file);
-    if (result.error || !result.data) {
-      return c.json(
-        { message: result.error?.message ?? "Unable to upload image" },
-        400,
-      );
-    }
 
     return c.json({
-      imageUrl: result.data.ufsUrl,
+      imageUrl: result.secure_url,
     });
   } catch (error) {
     const message =

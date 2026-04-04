@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useToast } from "heroui-native";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -62,6 +63,7 @@ function InputField({
 
 export default function ScheduleScreen() {
   const theme = useUITheme();
+  const { toast } = useToast();
   const { data: session } = authClient.useSession();
   const demo = useDemoApp();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
@@ -134,14 +136,39 @@ export default function ScheduleScreen() {
     trpc.studentSetClothesCount.mutationOptions({
       onSuccess() {
         queryClient.invalidateQueries();
+        toast.show({
+          variant: "success",
+          label: "Count synced",
+          duration: 3000,
+        });
+      },
+      onError(error) {
+        toast.show({
+          variant: "danger",
+          label: error.message || "Count sync failed",
+          duration: 3000,
+        });
       },
     }),
   );
 
   const setProxy = useMutation(
     trpc.studentSetProxy.mutationOptions({
-      onSuccess() {
+      async onSuccess(data) {
         queryClient.invalidateQueries();
+        await studentSummary.refetch();
+        toast.show({
+          variant: "success",
+          label: data.proxy ? "Proxy saved" : "Proxy removed",
+          duration: 3000,
+        });
+      },
+      onError(error) {
+        toast.show({
+          variant: "danger",
+          label: error.message || "Proxy update failed",
+          duration: 3000,
+        });
       },
     }),
   );
@@ -192,17 +219,33 @@ export default function ScheduleScreen() {
   }
 
   function saveProxy() {
+    const registrationNumber = proxyRegistrationNumber.trim().toUpperCase();
+
+    if (!registrationNumber) {
+      toast.show({
+        variant: "warning",
+        label: "Enter a proxy registration number",
+        duration: 3000,
+      });
+      return;
+    }
+
     try {
       hapticImpact();
       if (!isLive) {
         demo.studentSetProxy({
-          registrationNumber: proxyRegistrationNumber.trim() || undefined,
+          registrationNumber,
         });
         hapticSuccess();
+        toast.show({
+          variant: "success",
+          label: "Proxy saved",
+          duration: 3000,
+        });
         return;
       }
       setProxy.mutate({
-        registrationNumber: proxyRegistrationNumber.trim() || undefined,
+        registrationNumber,
       });
     } catch (error) {
       setAdminMessage(error instanceof Error ? error.message : "Proxy update failed");
@@ -473,6 +516,11 @@ export default function ScheduleScreen() {
                   if (!isLive) {
                     demo.studentSetProxy({ registrationNumber: undefined });
                     hapticSuccess();
+                    toast.show({
+                      variant: "success",
+                      label: "Proxy removed",
+                      duration: 3000,
+                    });
                     return;
                   }
                   setProxy.mutate({ registrationNumber: undefined });

@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useToast } from "heroui-native";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 
@@ -99,6 +100,7 @@ function InputField({
 
 export default function ProfileScreen() {
   const ui = useUITheme();
+  const { toast } = useToast();
   const { data: session } = authClient.useSession();
   const demo = useDemoApp();
   const theme = useAppTheme();
@@ -127,10 +129,23 @@ export default function ProfileScreen() {
 
   const createGrievance = useMutation(
     trpc.studentCreateGrievance.mutationOptions({
-      onSuccess() {
+      async onSuccess() {
         setTitle("");
         setDescription("");
         queryClient.invalidateQueries();
+        await studentGrievances.refetch();
+        toast.show({
+          variant: "success",
+          label: "Grievance submitted",
+          duration: 3000,
+        });
+      },
+      onError(error) {
+        toast.show({
+          variant: "danger",
+          label: error.message || "Failed to submit grievance",
+          duration: 3000,
+        });
       },
     }),
   );
@@ -153,19 +168,50 @@ export default function ProfileScreen() {
     : demo.currentUser;
 
   function submitGrievance() {
+    const trimmedTitle = title.trim();
+    const trimmedDescription = description.trim();
+
+    if (trimmedTitle.length < 3) {
+      toast.show({
+        variant: "danger",
+        label: "Title must be at least 3 characters",
+        duration: 3000,
+      });
+      return;
+    }
+
+    if (trimmedDescription.length < 10) {
+      toast.show({
+        variant: "danger",
+        label: "Description must be at least 10 characters",
+        duration: 3000,
+      });
+      return;
+    }
+
     try {
       if (!isLive) {
-        demo.studentCreateGrievance({ category, title, description });
+        demo.studentCreateGrievance({ category, title: trimmedTitle, description: trimmedDescription });
         setTitle("");
         setDescription("");
+        toast.show({
+          variant: "success",
+          label: "Grievance submitted",
+          duration: 3000,
+        });
         return;
       }
       createGrievance.mutate({
         category,
-        title: title.trim(),
-        description: description.trim(),
+        title: trimmedTitle,
+        description: trimmedDescription,
       });
-    } catch {
+    } catch (error) {
+      toast.show({
+        variant: "danger",
+        label: error instanceof Error ? error.message : "Failed to submit grievance",
+        duration: 3000,
+      });
       return;
     }
   }

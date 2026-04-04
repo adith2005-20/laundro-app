@@ -930,6 +930,8 @@ export const appRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const registrationNumber = input.registrationNumber?.trim().toUpperCase();
+
       await db
         .update(laundryProxy)
         .set({
@@ -938,7 +940,7 @@ export const appRouter = router({
         })
         .where(eq(laundryProxy.ownerUserId, ctx.session.user.id));
 
-      if (!input.registrationNumber) {
+      if (!registrationNumber) {
         return { proxy: null };
       }
 
@@ -950,7 +952,7 @@ export const appRouter = router({
           role: user.role,
         })
         .from(user)
-        .where(eq(user.registrationNumber, input.registrationNumber))
+        .where(eq(user.registrationNumber, registrationNumber))
         .limit(1);
 
       if (!proxyStudent) {
