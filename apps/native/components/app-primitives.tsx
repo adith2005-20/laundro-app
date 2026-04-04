@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useRef } from "react";
+import { Animated, Easing, Pressable, Text, View } from "react-native";
 
 import { GlassPanel } from "@/components/glass-panel";
 import { useUITheme } from "@/lib/ui-theme";
@@ -346,6 +347,56 @@ export function EmptyStatePanel({
   );
 }
 
+function SkeletonBlock({
+  width = "100%",
+  height,
+  radius = 18,
+}: {
+  width?: number | `${number}%` | "100%";
+  height: number;
+  radius?: number;
+}) {
+  const theme = useUITheme();
+  const opacity = useRef(new Animated.Value(theme.isLight ? 0.55 : 0.42)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: theme.isLight ? 0.92 : 0.72,
+          duration: 780,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: theme.isLight ? 0.55 : 0.42,
+          duration: 780,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+
+    loop.start();
+
+    return () => {
+      loop.stop();
+    };
+  }, [opacity, theme.isLight]);
+
+  return (
+    <Animated.View
+      style={{
+        width,
+        height,
+        borderRadius: radius,
+        backgroundColor: theme.isLight ? "#E8DDCE" : "#272B25",
+        opacity,
+      }}
+    />
+  );
+}
+
 export function LoadingPanel({
   title = "Loading",
   message = "Pulling the latest laundry data for this view.",
@@ -353,12 +404,46 @@ export function LoadingPanel({
   title?: string;
   message?: string;
 }) {
+  const theme = useUITheme();
+
   return (
-    <EmptyStatePanel
-      icon="time-outline"
-      title={title}
-      message={message}
-      tone="info"
-    />
+    <GlassPanel style={{ padding: 18, gap: 16 }}>
+      <View style={{ gap: 10 }}>
+        <SkeletonBlock width="32%" height={14} radius={999} />
+        <SkeletonBlock width="68%" height={28} radius={14} />
+        <SkeletonBlock width="56%" height={16} radius={10} />
+      </View>
+      <View
+        style={{
+          borderRadius: 28,
+          backgroundColor: theme.panelAlt,
+          padding: 16,
+          gap: 14,
+        }}
+      >
+        <SkeletonBlock width="100%" height={184} radius={24} />
+        <View style={{ gap: 12 }}>
+          <SkeletonBlock width="48%" height={18} radius={10} />
+          <SkeletonBlock width="100%" height={14} radius={10} />
+          <SkeletonBlock width="84%" height={14} radius={10} />
+        </View>
+      </View>
+      <View style={{ flexDirection: "row", gap: 12 }}>
+        <View style={{ flex: 1, gap: 10 }}>
+          <SkeletonBlock width="100%" height={112} radius={24} />
+        </View>
+        <View style={{ flex: 1, gap: 10 }}>
+          <SkeletonBlock width="100%" height={112} radius={24} />
+        </View>
+      </View>
+      <View style={{ gap: 10 }}>
+        <Text style={{ color: theme.textSoft, fontSize: 12, fontFamily: "Inter_700Bold" }}>
+          {title}
+        </Text>
+        <Text style={{ color: theme.textMuted, lineHeight: 21 }}>
+          {message}
+        </Text>
+      </View>
+    </GlassPanel>
   );
 }

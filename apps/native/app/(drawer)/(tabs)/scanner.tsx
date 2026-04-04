@@ -6,13 +6,15 @@ import {
   type BarcodeType,
 } from "expo-camera";
 import LottieView from "lottie-react-native";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { useDemoApp } from "@/contexts/demo-app-context";
+import { LoadingPanel } from "@/components/app-primitives";
+import { useAdminTagTarget } from "@/contexts/admin-tag-target-context";
 import { authClient } from "@/lib/auth-client";
 import { hapticError, hapticImpact, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
+import { SignedOutState } from "@/components/signed-out-state";
 import { queryClient, trpc } from "@/utils/trpc";
 
 const successAnimation = require("@/assets/lottie/success-check.json");
@@ -184,11 +186,12 @@ function FeedbackOverlay({
 
 export default function ScannerScreen() {
   const theme = useUITheme();
-  const { data: session } = authClient.useSession();
-  const demo = useDemoApp();
+  const adminTagTarget = useAdminTagTarget();
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
-  const isLive = !!session?.user;
+  const role = liveRole ?? "student";
   const [permission, requestPermission] = useCameraPermissions();
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
@@ -201,16 +204,24 @@ export default function ScannerScreen() {
   const studentCollect = useMutation(trpc.studentCollectLaundry.mutationOptions());
   const adminAssign = useMutation(trpc.adminAssignTagToStudent.mutationOptions());
 
-  const adminTargetRegistrationNumber = useMemo(() => {
-    if (!isLive) {
-      return demo.users.find((item) => item.role === "student")?.registrationNumber ?? null;
-    }
+  const adminTargetRegistrationNumber = adminTagTarget.target?.registrationNumber ?? null;
+  const adminTargetName = adminTagTarget.target?.name ?? null;
 
+  if (isSessionPending) {
     return (
-      (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ??
-      null
+      <View style={{ flex: 1, backgroundColor: theme.appBg, paddingHorizontal: 20, paddingTop: 56 }}>
+        <LoadingPanel title="Loading scanner" message="Checking your session and camera access." />
+      </View>
     );
-  }, [demo.users, isLive, session?.user]);
+  }
+
+  if (!session?.user) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.appBg, paddingHorizontal: 20, paddingTop: 56 }}>
+        <SignedOutState title="Sign in to scan" message="Worker, student, and admin scanning are available after sign-in." />
+      </View>
+    );
+  }
 
   useEffect(() => {
     if (!feedback) {
@@ -251,16 +262,6 @@ export default function ScannerScreen() {
   }
 
   async function executeWorkerScan(tagCode: string) {
-    if (!isLive) {
-      const data = demo.workerScanLaundry({ tagCode });
-      queryClient.invalidateQueries();
-      return {
-        title: data.stage === "washed" ? "Bag washed" : "Bag submitted",
-        message: data.message,
-        detail: data.shouldNotifyStudent ? "Student notified" : "Ready for next scan",
-      };
-    }
-
     const data = await workerScan.mutateAsync({ tagCode });
     await queryClient.invalidateQueries();
     return {
@@ -271,16 +272,6 @@ export default function ScannerScreen() {
   }
 
   async function executeStudentScan(tagCode: string) {
-    if (!isLive) {
-      const data = demo.studentCollectLaundry({ tagCode });
-      queryClient.invalidateQueries();
-      return {
-        title: "Collected",
-        message: data.message,
-        detail: data.collectedBy === "proxy" ? "Proxy handoff" : "Owner handoff",
-      };
-    }
-
     const data = await studentCollect.mutateAsync({ tagCode });
     await queryClient.invalidateQueries();
     return {
@@ -293,20 +284,6 @@ export default function ScannerScreen() {
   async function executeAdminScan(tagCode: string) {
     if (!adminTargetRegistrationNumber) {
       throw new Error("No student target is configured for tag assignment");
-    }
-
-    if (!isLive) {
-      const data = demo.adminAssignTag({
-        tagCode,
-        registrationNumber: adminTargetRegistrationNumber,
-        academicYear: "2026-27",
-      });
-      queryClient.invalidateQueries();
-      return {
-        title: "Tag assigned",
-        message: data.message,
-        detail: adminTargetRegistrationNumber,
-      };
     }
 
     const data = await adminAssign.mutateAsync({
@@ -389,7 +366,7 @@ export default function ScannerScreen() {
       ? "Point at bag barcode"
       : role === "admin"
         ? adminTargetRegistrationNumber
-          ? `Target ${adminTargetRegistrationNumber}`
+          ? `${adminTargetName ?? "Student"} · ${adminTargetRegistrationNumber}`
           : "Use the Desk tab for tag mapping"
         : "Owner or proxy";
   const cameraEnabled = (role !== "admin" || !!adminTargetRegistrationNumber) && !isProcessing && !feedback;
@@ -514,6 +491,17 @@ export default function ScannerScreen() {
               ? "Select a student and assign tags from the Desk tab"
               : "Center the barcode inside the frame"}
           </Text>
+          {role === "admin" && adminTargetRegistrationNumber ? (
+            <Text
+              style={{
+                color: "rgba(255,255,255,0.64)",
+                fontSize: 12,
+                fontFamily: "Inter_600SemiBold",
+              }}
+            >
+              Assigning to {adminTargetRegistrationNumber}
+            </Text>
+          ) : null}
         </View>
       </View>
 

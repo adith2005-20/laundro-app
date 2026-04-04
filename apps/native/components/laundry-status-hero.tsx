@@ -23,7 +23,7 @@ type LaundryStatusHeroProps = {
 };
 
 const washingMachineAnimation = require("@/assets/lottie/washing-machine.json");
-const cleanShirtAnimation = require("@/assets/lottie/clean-shirt.json");
+const successAnimation = require("@/assets/lottie/success-check.json");
 
 function OrbitingBadge({ color, delay }: { color: string; delay: number }) {
   const spin = useSharedValue(0);
@@ -120,7 +120,7 @@ function AnimatedLaundryGlyph({ status }: { status: LaundryStatus }) {
           <LottieView autoPlay loop source={washingMachineAnimation} style={{ width: 84, height: 84 }} />
         ) : null}
         {status === "washed" ? (
-          <LottieView autoPlay loop source={cleanShirtAnimation} style={{ width: 84, height: 84 }} />
+          <LottieView autoPlay loop={false} source={successAnimation} style={{ width: 94, height: 94 }} />
         ) : null}
         {status === "collected" ? (
           <Ionicons name="checkmark-done-circle-outline" size={62} color={success} />

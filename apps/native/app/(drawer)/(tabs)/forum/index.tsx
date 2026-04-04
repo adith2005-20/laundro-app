@@ -5,9 +5,10 @@ import { useToast } from "heroui-native";
 import { useMemo, useState } from "react";
 import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from "react-native";
 
+import { LoadingPanel } from "@/components/app-primitives";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
-import { useDemoApp } from "@/contexts/demo-app-context";
+import { SignedOutState } from "@/components/signed-out-state";
 import { authClient } from "@/lib/auth-client";
 import { uploadForumImage } from "@/lib/forum-upload";
 import { useUITheme } from "@/lib/ui-theme";
@@ -132,16 +133,16 @@ function InputField({
 
 export default function ForumFeedScreen() {
   const theme = useUITheme();
-  const demo = useDemoApp();
-  const { data: session } = authClient.useSession();
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const { toast } = useToast();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
-  const isLive = !!session?.user;
+  const role = liveRole ?? "student";
 
   const forumQuery = useQuery(
     trpc.forumList.queryOptions(undefined, {
-      enabled: isLive,
+      enabled: !!session?.user,
     }),
   );
 
@@ -176,38 +177,31 @@ export default function ForumFeedScreen() {
     }),
   );
 
-  const posts = useMemo<ForumPost[]>(() => {
-    if (isLive) {
-      return (forumQuery.data ?? []) as ForumPost[];
-    }
+  const posts = useMemo<ForumPost[]>(() => ((forumQuery.data ?? []) as ForumPost[]), [forumQuery.data]);
 
-    return demo.forumPosts
-      .map((post) => ({
-        id: post.id,
-        title: post.title,
-        description: post.description,
-        proofImageUrl: post.proofImageUrl,
-        createdAt: post.createdAt,
-        author: demo.users.find((user) => user.id === post.userId) ?? {
-          id: post.userId,
-          name: "Unknown user",
-          role: "student" as const,
-        },
-        replies: demo.forumReplies
-          .filter((reply) => reply.postId === post.id)
-          .map((reply) => ({
-            id: reply.id,
-            body: reply.body,
-            createdAt: reply.createdAt,
-            author: demo.users.find((user) => user.id === reply.userId) ?? {
-              id: reply.userId,
-              name: "Unknown user",
-              role: "student" as const,
-            },
-          })),
-      }))
-      .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime());
-  }, [demo.forumPosts, demo.forumReplies, demo.users, forumQuery.data, isLive]);
+  if (isSessionPending) {
+    return (
+      <ScreenShell title="Forum" role="student">
+        <LoadingPanel title="Loading forum" message="Checking your session and fetching the latest threads." />
+      </ScreenShell>
+    );
+  }
+
+  if (!session?.user) {
+    return (
+      <ScreenShell title="Forum" role="student">
+        <SignedOutState title="Sign in to view the forum" />
+      </ScreenShell>
+    );
+  }
+
+  if (forumQuery.isLoading) {
+    return (
+      <ScreenShell title="Forum" role={role}>
+        <LoadingPanel title="Loading forum" message="Fetching the latest published threads." />
+      </ScreenShell>
+    );
+  }
 
   async function pickImage() {
     await openMediaPicker("library");
@@ -248,19 +242,13 @@ export default function ForumFeedScreen() {
 
       setUploadingImage(true);
       try {
-        if (isLive) {
-          const uploadedUrl = await uploadForumImage({
-            base64: asset.base64,
-            mimeType: asset.mimeType,
-            fileName: asset.fileName ?? undefined,
-          });
-          setSelectedImageUrl(uploadedUrl);
-          setSelectedImagePreviewUrl(previewUrl);
-        } else {
-          const dataUrl = `data:${asset.mimeType ?? "image/jpeg"};base64,${asset.base64}`;
-          setSelectedImageUrl(dataUrl);
-          setSelectedImagePreviewUrl(dataUrl);
-        }
+        const uploadedUrl = await uploadForumImage({
+          base64: asset.base64,
+          mimeType: asset.mimeType,
+          fileName: asset.fileName ?? undefined,
+        });
+        setSelectedImageUrl(uploadedUrl);
+        setSelectedImagePreviewUrl(previewUrl);
       } finally {
         setUploadingImage(false);
       }
@@ -309,38 +297,18 @@ export default function ForumFeedScreen() {
       return;
     }
 
-    if (isLive) {
-      createPost.mutate({
-        title: trimmedTitle,
-        description: trimmedDescription,
-        proofImageUrl: selectedImageUrl,
-      });
-      return;
-    }
-
-    demo.createForumPost({
+    createPost.mutate({
       title: trimmedTitle,
       description: trimmedDescription,
       proofImageUrl: selectedImageUrl,
     });
-    setTitle("");
-    setDescription("");
-    clearSelectedImage();
-    toast.show({
-      variant: "success",
-      label: "Thread published",
-      duration: 3000,
-    });
   }
 
   return (
-    <ScreenShell title="Laundry forum" role={role}>
+    <ScreenShell title="Forum" role={role}>
       <GlassPanel className="p-5" style={{ gap: 14 }}>
         <Text style={{ color: theme.text, fontSize: 22, fontFamily: "Inter_800ExtraBold" }}>
-          Post extra cloth
-        </Text>
-        <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-          Add a short title, upload the cloth image, and describe it clearly so the owner can open the thread and reply.
+          New thread
         </Text>
         <InputField
           label="Title"
@@ -349,10 +317,10 @@ export default function ForumFeedScreen() {
           placeholder="Extra blue sweatshirt received"
         />
         <InputField
-          label="Subtitle"
+          label="Body"
           value={description}
           onChangeText={setDescription}
-          placeholder="Mention size, brand, tag details, and when you got it."
+          placeholder="Mention tag, item details, and pickup context."
           multiline
         />
 
@@ -420,7 +388,7 @@ export default function ForumFeedScreen() {
         >
           Threads
         </Text>
-        {isLive && forumQuery.isRefetching ? (
+        {forumQuery.isRefetching ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 16 }}>
             <ActivityIndicator color={theme.accent} />
             <Text style={{ color: theme.textMuted, fontFamily: "Inter_700Bold" }}>

@@ -1,16 +1,15 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
 
-import { useDemoApp } from "@/contexts/demo-app-context";
 import { authClient } from "@/lib/auth-client";
 import { useUITheme } from "@/lib/ui-theme";
 
 export default function TabLayout() {
   const theme = useUITheme();
   const { data: session } = authClient.useSession();
-  const demo = useDemoApp();
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
+  const role = liveRole ?? "student";
+  const tabsKey = session?.user?.id ?? "guest";
   const activeBackground = role === "student"
     ? theme.accentMuted
     : role === "worker"
@@ -43,6 +42,7 @@ export default function TabLayout() {
 
   return (
     <Tabs
+      key={tabsKey}
       screenOptions={{
         headerShown: false,
         tabBarStyle: {

@@ -13,7 +13,8 @@ import {
 import { AdminScheduleCalendar } from "@/components/admin-schedule-calendar";
 import { GlassPanel } from "@/components/glass-panel";
 import { ScreenShell } from "@/components/screen-shell";
-import { useDemoApp } from "@/contexts/demo-app-context";
+import { SignedOutState } from "@/components/signed-out-state";
+import { useAdminTagTarget } from "@/contexts/admin-tag-target-context";
 import { getCurrentAcademicYear, formatMonthLabel } from "@/lib/admin-runtime";
 import {
   formatCompactFloorLabel,
@@ -23,15 +24,9 @@ import {
   getCurrentMonthKey,
   getLaundryStatusLabel,
   getLaundryStatusTone,
-  getTodayDate,
   type LaundryStatus,
 } from "@/lib/app-runtime";
 import { authClient } from "@/lib/auth-client";
-import {
-  buildAdminFallback,
-  buildStudentFallback,
-  buildWorkerFallback,
-} from "@/lib/fallback-data";
 import { hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
 import { queryClient, trpc } from "@/utils/trpc";
@@ -40,6 +35,34 @@ type BannerState = {
   tone: "success" | "warning" | "danger" | "info";
   title: string;
   detail?: string;
+};
+
+type AdminInventoryTagRow = {
+  id: string;
+  code: string;
+  status: "assigned" | "unassigned" | "lost";
+  academicYear: string;
+  assignedUserId: string | null;
+  assignedAt: string | Date | null;
+  registrationNumber: string | null;
+  block: string | null;
+  roomNumber: string | null;
+  assignedStudentName?: string | null;
+  studentName?: string | null;
+};
+
+type OpenLaundrySlotRow = {
+  id: string;
+  academicYear: string;
+  serviceDate: string;
+  capacity: number;
+  bookedCount: number;
+  availableCount: number;
+  usedCount?: number;
+  myBooking?: {
+    id: string;
+    status: "booked" | "used";
+  } | null;
 };
 
 function InputField({
@@ -142,11 +165,13 @@ function QueueCard({
   subtitle,
   meta,
   status,
+  accessLabel,
 }: {
   title: string;
   subtitle: string;
   meta: string;
   status: LaundryStatus;
+  accessLabel?: string;
 }) {
   const theme = useUITheme();
 
@@ -162,9 +187,12 @@ function QueueCard({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-        <Text style={{ flex: 1, color: theme.text, fontSize: 16, fontFamily: "Inter_700Bold" }}>
-          {title}
-        </Text>
+        <View style={{ flex: 1, gap: 6 }}>
+          <Text style={{ color: theme.text, fontSize: 16, fontFamily: "Inter_700Bold" }}>
+            {title}
+          </Text>
+          {accessLabel ? <StatusPill label={accessLabel} tone="info" /> : null}
+        </View>
         <StatusPill label={getLaundryStatusLabel(status)} tone={getLaundryStatusTone(status)} />
       </View>
       <Text style={{ color: theme.textMuted, lineHeight: 20 }}>
@@ -179,24 +207,13 @@ function QueueCard({
 
 export default function ScheduleScreen() {
   const theme = useUITheme();
-  const { data: session } = authClient.useSession();
-  const demo = useDemoApp();
-  const fallbackSnapshot = {
-    currentUser: demo.currentUser,
-    users: demo.users,
-    tags: demo.tags,
-    schedules: demo.schedules,
-    orders: demo.orders,
-    proxies: demo.proxies,
-    grievances: demo.grievances,
-    notifications: demo.notifications,
-    recentScans: demo.recentScans,
-  };
+  const adminTagTarget = useAdminTagTarget();
+  const sessionState = authClient.useSession();
+  const session = sessionState.data;
+  const isSessionPending = sessionState.isPending;
   const liveRole = (session?.user as { role?: "student" | "worker" | "admin" } | undefined)?.role;
-  const role = liveRole ?? demo.currentUser.role;
+  const role = liveRole ?? "student";
   const isLive = !!session?.user;
-  const liveRegistrationNumber =
-    (session?.user as { registrationNumber?: string | null } | undefined)?.registrationNumber ?? null;
   const [count, setCount] = useState(0);
   const [proxyRegistrationNumber, setProxyRegistrationNumber] = useState("");
   const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
@@ -207,6 +224,8 @@ export default function ScheduleScreen() {
   const [studentSearch, setStudentSearch] = useState("");
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [tagCode, setTagCode] = useState("");
+  const [openSlotDate, setOpenSlotDate] = useState(`${getCurrentMonthKey()}-01`);
+  const [openSlotCapacity, setOpenSlotCapacity] = useState("0");
   const [draftEntries, setDraftEntries] = useState<Array<{ id: string; serviceDate: string; block: string; roomNumber: string }>>([]);
   const [banner, setBanner] = useState<BannerState | null>(null);
   const isValidMonthKey = /^\d{4}-\d{2}$/.test(monthKey);
@@ -218,6 +237,11 @@ export default function ScheduleScreen() {
   );
   const studentSchedule = useQuery(
     trpc.studentMonthlySchedule.queryOptions(undefined, {
+      enabled: isLive && role === "student",
+    }),
+  );
+  const studentOpenSlots = useQuery(
+    trpc.studentListOpenLaundrySlots.queryOptions(undefined, {
       enabled: isLive && role === "student",
     }),
   );
@@ -244,42 +268,51 @@ export default function ScheduleScreen() {
       enabled: isLive && role === "admin",
     }),
   );
+  const adminOpenSlots = useQuery(
+    trpc.adminOpenLaundrySlots.queryOptions({ academicYear, month: monthKey }, {
+      enabled: isLive && role === "admin" && isValidMonthKey,
+    }),
+  );
   const workerBoard = useQuery(
     trpc.workerBoard.queryOptions(undefined, {
       enabled: isLive && role === "worker",
     }),
   );
 
-  const studentFallback = buildStudentFallback(fallbackSnapshot, liveRegistrationNumber);
-  const adminFallback = buildAdminFallback(fallbackSnapshot, monthKey);
-  const workerFallback = buildWorkerFallback(fallbackSnapshot);
-  const adminStatsData = isLive && adminStats.data
-    ? { ...adminFallback.stats, ...adminStats.data }
-    : adminFallback.stats;
-  const studentSummaryData =
-    isLive && studentSummary.data ? studentSummary.data : studentFallback.summary;
-  const studentScheduleEntries =
-    isLive && studentSchedule.data ? studentSchedule.data : studentFallback.schedule;
-  const adminMonthEntries = isLive && adminMonthSchedule.data ? adminMonthSchedule.data : adminFallback.monthEntries;
-  const adminUsersData = isLive && adminUsers.data ? adminUsers.data : adminFallback.users;
-  const adminTagInventoryData = isLive && adminTagInventory.data
-    ? adminTagInventory.data
-    : {
-        mappedCount: adminFallback.stats.assignedTags,
-        unmappedCount: adminFallback.stats.unassignedTags,
-        lostCount: adminFallback.stats.lostTags,
-        tags: adminFallback.tags,
-      };
-  const normalizedAdminTags = adminTagInventoryData.tags.map((tag) => ({
+  if (isSessionPending) {
+    return (
+      <ScreenShell title="Schedule" role="student">
+        <LoadingPanel title="Loading account" message="Checking your session and fetching this view." />
+      </ScreenShell>
+    );
+  }
+
+  if (!session?.user) {
+    return (
+      <ScreenShell title="Schedule" role="student">
+        <SignedOutState />
+      </ScreenShell>
+    );
+  }
+
+  const adminStatsData = adminStats.data;
+  const studentSummaryData = studentSummary.data;
+  const studentScheduleEntries = studentSchedule.data ?? [];
+  const studentOpenSlotEntries = (studentOpenSlots.data ?? []) as OpenLaundrySlotRow[];
+  const adminMonthEntries = adminMonthSchedule.data ?? [];
+  const adminOpenSlotEntries = (adminOpenSlots.data ?? []) as OpenLaundrySlotRow[];
+  const adminUsersData = adminUsers.data ?? [];
+  const adminTagInventoryData = adminTagInventory.data ?? {
+    mappedCount: 0,
+    unmappedCount: 0,
+    lostCount: 0,
+    tags: [] as AdminInventoryTagRow[],
+  };
+  const normalizedAdminTags = (adminTagInventoryData.tags as AdminInventoryTagRow[]).map((tag) => ({
     ...tag,
-    studentName: "assignedStudentName" in tag ? tag.assignedStudentName : tag.studentName,
+    studentName: tag.assignedStudentName ?? tag.studentName ?? null,
   }));
-  const workerBoardData = isLive && workerBoard.data ? workerBoard.data : workerFallback;
-  const isStudentFallback = isLive && (!!studentSummary.error || !!studentSchedule.error);
-  const isAdminFallback =
-    isLive &&
-    (!!adminStats.error || !!adminMonthSchedule.error || !!adminUsers.error || !!adminTagInventory.error);
-  const isWorkerFallback = isLive && !!workerBoard.error;
+  const workerBoardData = workerBoard.data ?? { today: "", queue: [], recentActivity: [] };
 
   useEffect(() => {
     if (!banner) {
@@ -298,12 +331,12 @@ export default function ScheduleScreen() {
       return;
     }
 
-    setCount(studentSummaryData.latestOrder?.clothesCount ?? 0);
-    setProxyRegistrationNumber(studentSummaryData.proxy?.proxyRegistrationNumber ?? "");
+    setCount(studentSummaryData?.latestOrder?.clothesCount ?? 0);
+    setProxyRegistrationNumber(studentSummaryData?.proxy?.proxyRegistrationNumber ?? "");
   }, [
     role,
-    studentSummaryData.latestOrder?.clothesCount,
-    studentSummaryData.proxy?.proxyRegistrationNumber,
+    studentSummaryData?.latestOrder?.clothesCount,
+    studentSummaryData?.proxy?.proxyRegistrationNumber,
   ]);
 
   const setClothesCount = useMutation(
@@ -368,6 +401,44 @@ export default function ScheduleScreen() {
       },
     }),
   );
+  const bookOpenSlot = useMutation(
+    trpc.studentBookOpenLaundrySlot.mutationOptions({
+      onSuccess(data) {
+        queryClient.invalidateQueries();
+        setBanner({
+          tone: "success",
+          title: "Open bag booked",
+          detail: `${formatHumanDate(data.slot.serviceDate)} now has your catch-up booking.`,
+        });
+      },
+      onError(error) {
+        setBanner({
+          tone: "danger",
+          title: "Open bag booking failed",
+          detail: error.message,
+        });
+      },
+    }),
+  );
+  const upsertOpenSlot = useMutation(
+    trpc.adminUpsertOpenLaundrySlot.mutationOptions({
+      onSuccess(data) {
+        queryClient.invalidateQueries();
+        setBanner({
+          tone: "success",
+          title: "Open bag capacity saved",
+          detail: `${data.capacity} slot${data.capacity === 1 ? "" : "s"} configured for ${formatHumanDate(data.serviceDate)}.`,
+        });
+      },
+      onError(error) {
+        setBanner({
+          tone: "danger",
+          title: "Open bag update failed",
+          detail: error.message,
+        });
+      },
+    }),
+  );
   const assignTag = useMutation(
     trpc.adminAssignTagToStudent.mutationOptions({
       onSuccess(data) {
@@ -394,16 +465,6 @@ export default function ScheduleScreen() {
   function syncCount() {
     try {
       hapticImpact();
-      if (!isLive) {
-        demo.studentSetClothesCount({ clothesCount: count });
-        hapticSuccess();
-        setBanner({
-          tone: "success",
-          title: "Clothes count synced",
-          detail: "The upcoming bag count was updated in demo mode.",
-        });
-        return;
-      }
       setClothesCount.mutate({ clothesCount: count });
     } catch (error) {
       setBanner({
@@ -418,20 +479,6 @@ export default function ScheduleScreen() {
     try {
       const normalizedRegistrationNumber = registrationNumber?.trim().toUpperCase();
       hapticImpact();
-      if (!isLive) {
-        demo.studentSetProxy({
-          registrationNumber: normalizedRegistrationNumber,
-        });
-        hapticSuccess();
-        setBanner({
-          tone: "success",
-          title: normalizedRegistrationNumber ? "Proxy saved" : "Proxy removed",
-          detail: normalizedRegistrationNumber
-            ? "Demo mode will now allow this proxy to collect."
-            : "Collection access has reverted to the owner only.",
-        });
-        return;
-      }
       setProxy.mutate({
         registrationNumber: normalizedRegistrationNumber,
       });
@@ -531,25 +578,6 @@ export default function ScheduleScreen() {
         return;
       }
 
-      if (!isLive) {
-        draftEntries.forEach((entry) => {
-          demo.adminPublishSchedule({
-            academicYear,
-            block: entry.block,
-            roomNumber: entry.roomNumber,
-            serviceDate: entry.serviceDate,
-          });
-        });
-        hapticSuccess();
-        setDraftEntries([]);
-        setBanner({
-          tone: "success",
-          title: "Demo schedule published",
-          detail: "The monthly floor plan was added to the demo calendar.",
-        });
-        return;
-      }
-
       createMonthlySchedule.mutate({
         academicYear,
         entries: draftEntries.map((entry) => ({
@@ -565,6 +593,34 @@ export default function ScheduleScreen() {
         detail: error instanceof Error ? error.message : "Unable to publish the month.",
       });
     }
+  }
+
+  function saveOpenSlotCapacity() {
+    const normalizedCapacity = Number(openSlotCapacity.trim());
+    if (!openSlotDate.trim()) {
+      setBanner({
+        tone: "warning",
+        title: "Pick a date first",
+        detail: "Open bag capacity needs a service date.",
+      });
+      return;
+    }
+
+    if (!Number.isInteger(normalizedCapacity) || normalizedCapacity < 0) {
+      setBanner({
+        tone: "warning",
+        title: "Enter a valid capacity",
+        detail: "Use a whole number greater than or equal to zero.",
+      });
+      return;
+    }
+
+    hapticImpact();
+    upsertOpenSlot.mutate({
+      academicYear,
+      serviceDate: openSlotDate.trim(),
+      capacity: normalizedCapacity,
+    });
   }
 
   const studentOptions = adminUsersData.filter(
@@ -611,21 +667,6 @@ export default function ScheduleScreen() {
 
     hapticImpact();
 
-    if (!isLive) {
-      const data = demo.adminAssignTag({
-        tagCode: normalizedTag,
-        registrationNumber: selectedStudent.registrationNumber,
-        academicYear,
-      });
-      setTagCode("");
-      setBanner({
-        tone: "success",
-        title: "Demo tag assigned",
-        detail: data.message,
-      });
-      return;
-    }
-
     assignTag.mutate({
       tagCode: normalizedTag,
       registrationNumber: selectedStudent.registrationNumber,
@@ -635,36 +676,39 @@ export default function ScheduleScreen() {
 
   if (role === "student") {
     const scheduleEntries = studentScheduleEntries;
-    const isLoadingStudent =
-      isLive &&
-      !isStudentFallback &&
-      (studentSummary.isLoading || studentSchedule.isLoading);
+    const openSlotBooking = studentSummaryData?.openSlotBooking;
+    const isLoadingStudent = studentSummary.isLoading || studentSchedule.isLoading || studentOpenSlots.isLoading;
+    const isStudentError = !!studentSummary.error || !!studentSchedule.error || !!studentOpenSlots.error;
+
+    if (isLoadingStudent) {
+      return (
+        <ScreenShell title="Prep and schedule" role="student">
+          <LoadingPanel title="Loading schedule" message="Fetching your bag prep and calendar." />
+        </ScreenShell>
+      );
+    }
+
+    if (isStudentError || !studentSummaryData) {
+      return (
+        <ScreenShell title="Prep and schedule" role="student">
+          <InlineBanner
+            tone="danger"
+            title="Could not load schedule"
+            detail={studentSummary.error?.message ?? studentSchedule.error?.message ?? studentOpenSlots.error?.message ?? "Try reloading the app."}
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
 
     return (
       <ScreenShell
         title="Prep and schedule"
         role="student"
-        eyebrow="Student prep"
-        subtitle="Handle the only two things you should need before drop-off: bag count and proxy access."
+        subtitle="Bag count, proxy, and upcoming dates."
       >
         {banner ? (
           <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
-        ) : null}
-
-        {isStudentFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample prep data"
-            detail="Live student schedule or summary data is unavailable, so this screen is using hardcoded sample values."
-            icon="alert-circle-outline"
-          />
-        ) : null}
-
-        {isLoadingStudent ? (
-          <LoadingPanel
-            title="Loading prep details"
-            message="Fetching your monthly floor schedule, latest bag count, and current proxy."
-          />
         ) : null}
 
         <GlassPanel className="p-5" style={{ gap: 18 }}>
@@ -776,6 +820,88 @@ export default function ScheduleScreen() {
 
         <GlassPanel className="p-5" style={{ gap: 16 }}>
           <SectionHeading
+            eyebrow="Open bags"
+            title="Catch-up slots"
+            detail="For missed cycles. Book one only when the admin has opened spare capacity."
+          />
+          {!studentSummaryData.tag ? (
+            <InlineBanner
+              tone="warning"
+              title="Tag required"
+              detail="Get your laundry tag assigned before booking an open bag."
+              icon="pricetag-outline"
+            />
+          ) : null}
+          {openSlotBooking ? (
+            <InlineBanner
+              tone="success"
+              title="Open bag booked"
+              detail={`${formatHumanDate(openSlotBooking.serviceDate)} is already reserved for you.`}
+              icon="checkmark-circle-outline"
+            />
+          ) : null}
+          {studentOpenSlotEntries.length ? (
+            <View style={{ gap: 12 }}>
+              {studentOpenSlotEntries.map((slot) => {
+                const isMine = !!slot.myBooking;
+                const isDisabled =
+                  !studentSummaryData.tag ||
+                  !!openSlotBooking ||
+                  isMine ||
+                  slot.availableCount <= 0 ||
+                  bookOpenSlot.isPending;
+
+                return (
+                  <View key={slot.id} style={{ borderRadius: 24, backgroundColor: theme.panelAlt, padding: 16, gap: 12 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                      <View style={{ flex: 1, gap: 4 }}>
+                        <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_700Bold" }}>
+                          {formatHumanDate(slot.serviceDate)}
+                        </Text>
+                        <Text style={{ color: theme.textMuted }}>
+                          {slot.availableCount} of {slot.capacity} open bag slot{slot.capacity === 1 ? "" : "s"} left
+                        </Text>
+                      </View>
+                      <StatusPill
+                        label={isMine ? "Booked" : slot.availableCount > 0 ? "Open" : "Full"}
+                        tone={isMine ? "success" : slot.availableCount > 0 ? "accent" : "warning"}
+                      />
+                    </View>
+                    <ActionButton
+                      label={
+                        isMine
+                          ? "Already booked"
+                          : slot.availableCount <= 0
+                            ? "Slot full"
+                            : bookOpenSlot.isPending
+                              ? "Booking..."
+                              : "Book open bag"
+                      }
+                      tone={isDisabled ? "neutral" : "accent"}
+                      onPress={() => {
+                        if (isDisabled) {
+                          return;
+                        }
+                        hapticImpact();
+                        bookOpenSlot.mutate({ slotId: slot.id });
+                      }}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+          ) : (
+            <EmptyStatePanel
+              icon="bag-add-outline"
+              title="No open bags published"
+              message="As soon as the admin opens spare capacity, booking appears here."
+              tone="info"
+            />
+          )}
+        </GlassPanel>
+
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
             eyebrow="Calendar"
             title="Monthly schedule"
             detail="Floor slots published by the admin appear here automatically."
@@ -808,11 +934,44 @@ export default function ScheduleScreen() {
   }
 
   if (role === "admin") {
+    const isLoadingAdmin =
+      adminStats.isLoading || adminMonthSchedule.isLoading || adminUsers.isLoading || adminTagInventory.isLoading || adminOpenSlots.isLoading;
+    const isAdminError =
+      !!adminStats.error || !!adminMonthSchedule.error || !!adminUsers.error || !!adminTagInventory.error || !!adminOpenSlots.error;
+
+    if (isLoadingAdmin) {
+      return (
+        <ScreenShell title="Calendar and tags" role="admin">
+          <LoadingPanel title="Loading admin desk" message="Fetching the live calendar, roster, and tag inventory." />
+        </ScreenShell>
+      );
+    }
+
+    if (isAdminError || !adminStatsData) {
+      return (
+        <ScreenShell title="Calendar and tags" role="admin">
+          <InlineBanner
+            tone="danger"
+            title="Could not load admin desk"
+            detail={
+              adminStats.error?.message ??
+              adminMonthSchedule.error?.message ??
+              adminUsers.error?.message ??
+              adminTagInventory.error?.message ??
+              adminOpenSlots.error?.message ??
+              "Try reloading the app."
+            }
+            icon="alert-circle-outline"
+          />
+        </ScreenShell>
+      );
+    }
+
     const monthEntries = adminMonthEntries;
     const floorsInMonth = new Set(monthEntries.map((entry) => formatCompactFloorLabel(entry.block, entry.roomNumber)));
-    const mappedCount = adminTagInventoryData.mappedCount ?? adminStatsData.assignedTags;
-    const unmappedCount = adminTagInventoryData.unmappedCount ?? adminStatsData.unassignedTags;
-    const lostCount = adminTagInventoryData.lostCount ?? adminStatsData.lostTags;
+    const mappedCount = adminTagInventoryData.mappedCount;
+    const unmappedCount = adminTagInventoryData.unmappedCount;
+    const lostCount = adminTagInventoryData.lostCount;
     const visibleInventoryRows = selectedStudent
       ? normalizedAdminTags.filter(
           (tag) =>
@@ -825,28 +984,97 @@ export default function ScheduleScreen() {
       <ScreenShell
         title="Calendar and tags"
         role="admin"
-        eyebrow="Admin calendar"
-        subtitle="Publish room-wise slots and map tags from the same desk, with live roster and inventory state underneath."
+        subtitle="Live tag mapping and monthly schedule control."
       >
         {banner ? (
           <InlineBanner tone={banner.tone} title={banner.title} detail={banner.detail} icon="notifications-outline" />
         ) : null}
 
-        {isAdminFallback ? (
-          <InlineBanner
-            tone="warning"
-            title="Showing sample admin planner data"
-            detail="Some admin month-planning endpoints are unavailable, so this planner is filling with hardcoded schedule and metric samples."
-            icon="alert-circle-outline"
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
+            eyebrow="Open bags"
+            title="Daily spare capacity"
+            detail="Assign how many extra catch-up bags the dhobi can accept on each day."
           />
-        ) : null}
-
-        {isLive && !isAdminFallback && (adminStats.isLoading || adminMonthSchedule.isLoading || adminUsers.isLoading || adminTagInventory.isLoading) ? (
-          <LoadingPanel
-            title="Loading admin desk"
-            message="Fetching the live calendar, roster, and tag inventory."
+          <View className="flex-row gap-3">
+            <MetricTile
+              label="Capacity"
+              value={String(adminStatsData.openSlotCapacity ?? 0)}
+              detail="Open bags configured this month."
+              tone="accent"
+              icon="bag-add-outline"
+            />
+            <MetricTile
+              label="Booked"
+              value={String(adminStatsData.openSlotBooked ?? 0)}
+              detail="Open bags already claimed."
+              tone="info"
+              icon="checkmark-circle-outline"
+            />
+          </View>
+          <View className="flex-row gap-3">
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Open bag date"
+                value={openSlotDate}
+                onChangeText={setOpenSlotDate}
+                placeholder={`${monthKey}-07`}
+                autoCapitalize="none"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Capacity"
+                value={openSlotCapacity}
+                onChangeText={setOpenSlotCapacity}
+                placeholder="6"
+                autoCapitalize="none"
+              />
+            </View>
+          </View>
+          <ActionButton
+            label={upsertOpenSlot.isPending ? "Saving capacity..." : "Save open bag capacity"}
+            onPress={saveOpenSlotCapacity}
           />
-        ) : null}
+          {adminOpenSlotEntries.length ? (
+            <View style={{ gap: 10 }}>
+              {adminOpenSlotEntries.map((slot) => (
+                <View
+                  key={slot.id}
+                  style={{
+                    borderRadius: 22,
+                    backgroundColor: theme.panelAlt,
+                    padding: 14,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
+                      {formatHumanDate(slot.serviceDate)}
+                    </Text>
+                    <Text style={{ color: theme.textMuted }}>
+                      {slot.bookedCount} booked · {slot.availableCount} left · {slot.capacity} total
+                    </Text>
+                  </View>
+                  <StatusPill
+                    label={slot.availableCount > 0 ? "Open" : "Full"}
+                    tone={slot.availableCount > 0 ? "accent" : "warning"}
+                  />
+                </View>
+              ))}
+            </View>
+          ) : (
+            <EmptyStatePanel
+              icon="bag-add-outline"
+              title="No spare capacity yet"
+              message="Set a date and capacity to let students book missed-cycle slots."
+              tone="info"
+            />
+          )}
+        </GlassPanel>
 
         <GlassPanel className="p-5" style={{ gap: 16 }}>
           <SectionHeading
@@ -926,6 +1154,13 @@ export default function ScheduleScreen() {
                 onPress={() => {
                   setSelectedStudentId(student.id);
                   setStudentSearch(student.registrationNumber ?? student.name);
+                  if (student.registrationNumber) {
+                    adminTagTarget.setTarget({
+                      id: student.id,
+                      name: student.name,
+                      registrationNumber: student.registrationNumber,
+                    });
+                  }
                 }}
                 style={{
                   borderRadius: 22,
@@ -1159,31 +1394,41 @@ export default function ScheduleScreen() {
   }
 
   const workerQueue = workerBoardData.queue;
+  const isLoadingWorker = workerBoard.isLoading;
+  const isWorkerError = !!workerBoard.error;
+
+  if (isLoadingWorker) {
+    return (
+      <ScreenShell title="Worker operations" role="worker">
+        <LoadingPanel title="Loading worker board" message="Fetching today’s live queue." />
+      </ScreenShell>
+    );
+  }
+
+  if (isWorkerError) {
+    return (
+      <ScreenShell title="Worker operations" role="worker">
+        <InlineBanner
+          tone="danger"
+          title="Could not load worker board"
+          detail={workerBoard.error?.message ?? "Try reloading the app."}
+          icon="alert-circle-outline"
+        />
+      </ScreenShell>
+    );
+  }
+
   const awaitingDropOff = workerQueue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
   const inWash = workerQueue.filter((item) => item.orderStatus === "submitted");
   const readyRack = workerQueue.filter((item) => item.orderStatus === "washed");
   const collected = workerQueue.filter((item) => item.orderStatus === "collected");
 
   return (
-    <ScreenShell
-      title="Worker operations"
-      role="worker"
-      eyebrow="Worker queue"
-      subtitle="Use this board as the shift checklist: what still needs the first scan, what is in wash, and what is ready on the rack."
-    >
-      {isWorkerFallback ? (
-        <InlineBanner
-          tone="warning"
-          title="Showing sample worker queue data"
-          detail="The live worker board is unavailable, so this screen is showing hardcoded queue examples."
-          icon="alert-circle-outline"
-        />
-      ) : null}
-
+    <ScreenShell title="Worker operations" role="worker">
       <InlineBanner
         tone="info"
         title="Fast-path workflow"
-        detail="Run high-speed scanning from the Scan tab. This board is the quieter planning surface beside it."
+        detail="Use the Scan tab for live bag handling."
         icon="scan-outline"
       />
 
@@ -1214,10 +1459,11 @@ export default function ScheduleScreen() {
           awaitingDropOff.map((item) => (
             <QueueCard
               key={`${item.studentId}-${item.block}-${item.roomNumber}`}
-              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
               subtitle={item.tagCode ? `${item.tagCode} • ${item.registrationNumber ?? "No reg no"}` : "No active tag assigned yet"}
               meta="Waiting for submission scan"
               status="scheduled"
+              accessLabel={item.accessType === "open_slot" ? "Open bag" : undefined}
             />
           ))
         ) : (
@@ -1240,10 +1486,11 @@ export default function ScheduleScreen() {
           inWash.map((item) => (
             <QueueCard
               key={`${item.studentId}-${item.block}-${item.roomNumber}`}
-              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
               subtitle={`${item.tagCode ?? "No tag"} • ${item.clothesCount} clothes planned`}
               meta="Waiting for washed scan"
               status="submitted"
+              accessLabel={item.accessType === "open_slot" ? "Open bag" : undefined}
             />
           ))
         ) : (
@@ -1266,10 +1513,11 @@ export default function ScheduleScreen() {
           readyRack.map((item) => (
             <QueueCard
               key={`${item.studentId}-${item.block}-${item.roomNumber}`}
-              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
               subtitle={`${item.tagCode ?? "No tag"} • ${item.registrationNumber ?? "No reg no"}`}
               meta="Student or proxy can now collect"
               status="washed"
+              accessLabel={item.accessType === "open_slot" ? "Open bag" : undefined}
             />
           ))
         ) : (

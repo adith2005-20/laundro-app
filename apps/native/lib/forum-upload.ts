@@ -1,7 +1,7 @@
-import { env } from "@laundro/env/native";
 import { Platform } from "react-native";
 
 import { authClient } from "@/lib/auth-client";
+import { getServerBaseUrl } from "@/lib/server-url";
 
 type UploadForumImageInput = {
   base64: string;
@@ -22,7 +22,7 @@ export async function uploadForumImage({ base64, mimeType, fileName }: UploadFor
     }
   }
 
-  const response = await fetch(`${env.EXPO_PUBLIC_SERVER_URL}/api/uploads/forum-image`, {
+  const response = await fetch(`${getServerBaseUrl()}/api/uploads/forum-image`, {
     method: "POST",
     headers,
     credentials: Platform.OS === "web" ? "include" : "omit",

@@ -26,6 +26,17 @@ export const laundryOrderStatusEnum = pgEnum("laundry_order_status", [
   "collected",
 ]);
 
+export const laundryOrderSourceEnum = pgEnum("laundry_order_source", [
+  "scheduled",
+  "open_slot",
+]);
+
+export const laundryOpenSlotBookingStatusEnum = pgEnum("laundry_open_slot_booking_status", [
+  "booked",
+  "used",
+  "cancelled",
+]);
+
 export const grievanceCategoryEnum = pgEnum("grievance_category", [
   "general",
   "missing_clothes",
@@ -107,6 +118,7 @@ export const laundryOrder = pgTable(
     serviceDate: date("service_date").notNull(),
     clothesCount: integer("clothes_count").notNull().default(0),
     note: text("note"),
+    source: laundryOrderSourceEnum("source").notNull().default("scheduled"),
     status: laundryOrderStatusEnum("status").notNull().default("scheduled"),
     submittedAt: timestamp("submitted_at"),
     washedAt: timestamp("washed_at"),
@@ -124,6 +136,58 @@ export const laundryOrder = pgTable(
     index("laundry_order_user_idx").on(table.userId),
     index("laundry_order_status_idx").on(table.status),
     uniqueIndex("laundry_order_user_service_date_idx").on(table.userId, table.serviceDate),
+  ],
+);
+
+export const laundryOpenSlot = pgTable(
+  "laundry_open_slot",
+  {
+    id: text("id").primaryKey(),
+    academicYear: text("academic_year").notNull(),
+    serviceDate: date("service_date").notNull(),
+    capacity: integer("capacity").notNull().default(0),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_open_slot_service_date_idx").on(table.serviceDate),
+    uniqueIndex("laundry_open_slot_unique_day_idx").on(table.academicYear, table.serviceDate),
+  ],
+);
+
+export const laundryOpenSlotBooking = pgTable(
+  "laundry_open_slot_booking",
+  {
+    id: text("id").primaryKey(),
+    slotId: text("slot_id")
+      .notNull()
+      .references(() => laundryOpenSlot.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    serviceDate: date("service_date").notNull(),
+    status: laundryOpenSlotBookingStatusEnum("status").notNull().default("booked"),
+    orderId: text("order_id").references(() => laundryOrder.id, { onDelete: "set null" }),
+    usedAt: timestamp("used_at"),
+    cancelledAt: timestamp("cancelled_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_open_slot_booking_user_idx").on(table.userId),
+    index("laundry_open_slot_booking_slot_idx").on(table.slotId),
+    index("laundry_open_slot_booking_service_date_idx").on(table.serviceDate),
+    index("laundry_open_slot_booking_status_idx").on(table.status),
+    uniqueIndex("laundry_open_slot_booking_user_day_idx").on(table.userId, table.serviceDate),
   ],
 );
 
