@@ -33,7 +33,18 @@ export async function uploadForumImage({ base64, mimeType, fileName }: UploadFor
   });
 
   if (!response.ok) {
-    throw new Error("Image upload failed");
+    let message = "Image upload failed";
+
+    try {
+      const payload = (await response.json()) as { message?: string };
+      if (payload.message) {
+        message = payload.message;
+      }
+    } catch {
+      // Ignore parse failures and keep the fallback error.
+    }
+
+    throw new Error(message);
   }
 
   const payload = (await response.json()) as { imageUrl?: string };

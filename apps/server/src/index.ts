@@ -11,7 +11,7 @@ import { z } from "zod";
 
 const app = new Hono();
 const utapi = new UTApi({
-  token: env.UPLOADTING_KEY,
+  token: env.UPLOADTHING_TOKEN,
 });
 const allowedOrigins = env.CORS_ORIGIN.split(",")
   .map((origin) => origin.trim())
@@ -88,21 +88,36 @@ app.post("/api/uploads/forum-image", async (c) => {
       .slice(0, 80);
     const fileName = `${safeBaseName || "forum-image"}-${crypto.randomUUID()}.${extension}`;
     const base64 = payload.data.base64.includes(",")
-      ? payload.data.base64.split(",").at(-1) ?? payload.data.base64
+      ? (payload.data.base64.split(",").at(-1) ?? payload.data.base64)
       : payload.data.base64;
     const file = new UTFile([Buffer.from(base64, "base64")], fileName, {
       lastModified: Date.now(),
     });
     const result = await utapi.uploadFiles(file);
     if (result.error || !result.data) {
-      return c.json({ message: result.error?.message ?? "Unable to upload image" }, 400);
+      return c.json(
+        { message: result.error?.message ?? "Unable to upload image" },
+        400,
+      );
     }
 
     return c.json({
       imageUrl: result.data.ufsUrl,
     });
-  } catch {
-    return c.json({ message: "Unable to store image" }, 400);
+  } catch (error) {
+    const message =
+      error instanceof Error && error.message.trim()
+        ? error.message
+        : "Unable to store image";
+
+    console.error("Forum image upload failed", {
+      userId: session.user.id,
+      fileName: payload.data.fileName ?? null,
+      mimeType: payload.data.mimeType,
+      message,
+    });
+
+    return c.json({ message }, 400);
   }
 });
 
