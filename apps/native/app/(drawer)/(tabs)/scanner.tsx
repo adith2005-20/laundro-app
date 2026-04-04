@@ -3,6 +3,7 @@ import { CameraView, useCameraPermissions, type BarcodeScanningResult, type Barc
 import LottieView from "lottie-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AdminAccessGate } from "@/components/admin-access-gate";
 import { BarcodeInput } from "@/components/barcode-input";
@@ -38,6 +39,7 @@ type FeedbackState = {
   title: string;
   message: string;
   detail?: string;
+  note?: string | null;
 };
 
 function ScannerFrame({ color }: { color: string }) {
@@ -142,6 +144,27 @@ function FeedbackOverlay({
           >
             {feedback.detail}
           </Text>
+        ) : null}
+        {feedback.note ? (
+          <View
+            style={{
+              marginTop: 12,
+              borderRadius: 16,
+              backgroundColor: theme.accentMuted,
+              paddingHorizontal: 14,
+              paddingVertical: 10,
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 8,
+              width: "100%",
+            }}
+          >
+            <Ionicons name="document-text" size={16} color={theme.accentText} style={{ marginTop: 2 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.accentText, fontFamily: "Inter_700Bold", fontSize: 11, marginBottom: 3 }}>Student instructions</Text>
+              <Text style={{ color: theme.text, fontSize: 13, lineHeight: 18 }}>{feedback.note}</Text>
+            </View>
+          </View>
         ) : null}
       </View>
     </View>
@@ -311,10 +334,12 @@ export default function ScannerScreen() {
     if (!isLive) {
       const data = demo.workerScanLaundry({ tagCode });
       queryClient.invalidateQueries();
+      const scanEvent = demo.recentScans[0];
       return {
         title: data.stage === "washed" ? "Bag washed" : "Bag submitted",
         message: data.message,
         detail: data.shouldNotifyStudent ? "Student notified" : "Ready for next scan",
+        note: scanEvent?.note ?? null,
       };
     }
 
@@ -324,6 +349,7 @@ export default function ScannerScreen() {
       title: data.stage === "washed" ? "Bag washed" : "Bag submitted",
       message: data.message,
       detail: data.student.name,
+      note: data.note ?? null,
     };
   }
 

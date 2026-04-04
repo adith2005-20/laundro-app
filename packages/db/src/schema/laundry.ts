@@ -101,6 +101,7 @@ export const laundryOrder = pgTable(
     tagId: text("tag_id").references(() => laundryTag.id, { onDelete: "set null" }),
     serviceDate: date("service_date").notNull(),
     clothesCount: integer("clothes_count").notNull().default(0),
+    note: text("note"),
     status: laundryOrderStatusEnum("status").notNull().default("scheduled"),
     submittedAt: timestamp("submitted_at"),
     washedAt: timestamp("washed_at"),
