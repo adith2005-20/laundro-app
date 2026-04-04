@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import * as ImagePicker from "expo-image-picker";
+import { router, type Href } from "expo-router";
 import { useMemo, useState } from "react";
 import { ActivityIndicator, Image, Pressable, Text, TextInput, View } from "react-native";
 
@@ -128,17 +129,7 @@ function InputField({
   );
 }
 
-function formatTimestamp(value: string | Date) {
-  const date = value instanceof Date ? value : new Date(value);
-  return date.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-export default function ForumScreen() {
+export default function ForumFeedScreen() {
   const theme = useUITheme();
   const demo = useDemoApp();
   const { data: session } = authClient.useSession();
@@ -157,7 +148,6 @@ export default function ForumScreen() {
   const [selectedImageUrl, setSelectedImageUrl] = useState<string | null>(null);
   const [selectedImagePreviewUrl, setSelectedImagePreviewUrl] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   const createPost = useMutation(
     trpc.forumCreatePost.mutationOptions({
@@ -166,14 +156,6 @@ export default function ForumScreen() {
         setDescription("");
         setSelectedImageUrl(null);
         setSelectedImagePreviewUrl(null);
-        queryClient.invalidateQueries();
-      },
-    }),
-  );
-
-  const createReply = useMutation(
-    trpc.forumReplyToPost.mutationOptions({
-      onSuccess() {
         queryClient.invalidateQueries();
       },
     }),
@@ -213,13 +195,29 @@ export default function ForumScreen() {
   }, [demo.forumPosts, demo.forumReplies, demo.users, forumQuery.data, isLive]);
 
   async function pickImage() {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      aspect: [4, 4],
-      quality: 0.7,
-      base64: true,
-    });
+    await openMediaPicker("library");
+  }
+
+  async function clickImage() {
+    await openMediaPicker("camera");
+  }
+
+  async function openMediaPicker(source: "library" | "camera") {
+    const result = source === "camera"
+      ? await ImagePicker.launchCameraAsync({
+          mediaTypes: ["images"],
+          allowsEditing: true,
+          aspect: [4, 4],
+          quality: 0.7,
+          base64: true,
+        })
+      : await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ["images"],
+          allowsEditing: true,
+          aspect: [4, 4],
+          quality: 0.7,
+          base64: true,
+        });
 
     if (result.canceled || !result.assets?.length) {
       return;
@@ -238,6 +236,7 @@ export default function ForumScreen() {
         const uploadedUrl = await uploadForumImage({
           base64: asset.base64,
           mimeType: asset.mimeType,
+          fileName: asset.fileName ?? undefined,
         });
         setSelectedImageUrl(uploadedUrl);
         setSelectedImagePreviewUrl(previewUrl);
@@ -282,34 +281,6 @@ export default function ForumScreen() {
     clearSelectedImage();
   }
 
-  function submitReply(postId: string) {
-    const body = replyDrafts[postId]?.trim() ?? "";
-    if (body.length < 2) {
-      return;
-    }
-
-    if (isLive) {
-      createReply.mutate(
-        { postId, body },
-        {
-          onSuccess() {
-            setReplyDrafts((current) => ({
-              ...current,
-              [postId]: "",
-            }));
-          },
-        },
-      );
-      return;
-    }
-
-    demo.replyToForumPost({ postId, body });
-    setReplyDrafts((current) => ({
-      ...current,
-      [postId]: "",
-    }));
-  }
-
   return (
     <ScreenShell title="Laundry forum" role={role}>
       <GlassPanel className="p-5" style={{ gap: 14 }}>
@@ -317,7 +288,7 @@ export default function ForumScreen() {
           Post extra cloth
         </Text>
         <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-          Upload a proof image and describe the extra cloth you received so the owner can reply in the thread.
+          Add a short title, upload the cloth image, and describe it clearly so the owner can open the thread and reply.
         </Text>
         <InputField
           label="Title"
@@ -326,10 +297,10 @@ export default function ForumScreen() {
           placeholder="Extra blue sweatshirt received"
         />
         <InputField
-          label="Description"
+          label="Subtitle"
           value={description}
           onChangeText={setDescription}
-          placeholder="Mention color, size, brand tag, and when you received it."
+          placeholder="Mention size, brand, tag details, and when you got it."
           multiline
         />
 
@@ -348,19 +319,33 @@ export default function ForumScreen() {
           </View>
         ) : null}
 
-        <ActionButton
-          label={uploadingImage ? "Uploading image..." : "Choose image"}
-          onPress={() => {
-            void pickImage();
-          }}
-          loading={uploadingImage}
-          variant="outline"
-        />
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <ActionButton
+              label={uploadingImage ? "Uploading..." : "Choose image"}
+              onPress={() => {
+                void pickImage();
+              }}
+              loading={uploadingImage}
+              variant="outline"
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <ActionButton
+              label={uploadingImage ? "Uploading..." : "Click image"}
+              onPress={() => {
+                void clickImage();
+              }}
+              loading={uploadingImage}
+              variant="outline"
+            />
+          </View>
+        </View>
         <ActionButton
           label={createPost.isPending ? "Posting..." : "Publish thread"}
           onPress={submitPost}
           loading={createPost.isPending}
-          disabled={uploadingImage}
+          disabled={uploadingImage || !selectedImageUrl}
         />
       </GlassPanel>
 
@@ -373,97 +358,58 @@ export default function ForumScreen() {
             marginBottom: 16,
           }}
         >
-          Community threads
+          Threads
         </Text>
         <View style={{ gap: 14 }}>
           {posts.length ? (
             posts.map((post) => (
-              <View
+              <Pressable
                 key={post.id}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(drawer)/(tabs)/forum/[postId]",
+                    params: { postId: post.id },
+                  } as unknown as Href)
+                }
                 style={{
-                  gap: 12,
-                  borderRadius: 26,
+                  borderRadius: 28,
                   borderCurve: "continuous",
+                  overflow: "hidden",
                   backgroundColor: theme.panelAlt,
-                  padding: 16,
                 }}
               >
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_800ExtraBold" }}>
-                    {post.title}
-                  </Text>
-                  <Text style={{ color: theme.textSoft }}>
-                    {post.author.name} • {post.author.role} • {formatTimestamp(post.createdAt)}
-                  </Text>
-                </View>
-
-                <Text style={{ color: theme.textMuted, lineHeight: 22 }}>{post.description}</Text>
-
                 {post.proofImageUrl ? (
                   <Image
                     source={{ uri: post.proofImageUrl }}
                     style={{
                       width: "100%",
                       height: 220,
-                      borderRadius: 24,
                       backgroundColor: theme.panelBg,
                     }}
                   />
-                ) : null}
-
-                <View style={{ gap: 10 }}>
-                  <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
-                    Replies ({post.replies.length})
+                ) : (
+                  <View
+                    style={{
+                      width: "100%",
+                      height: 220,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: theme.panelBg,
+                    }}
+                  >
+                    <Text style={{ color: theme.textSoft }}>No image</Text>
+                  </View>
+                )}
+                <View style={{ padding: 16 }}>
+                  <Text style={{ color: theme.text, fontSize: 18, fontFamily: "Inter_800ExtraBold" }}>
+                    {post.title}
                   </Text>
-
-                  {post.replies.length ? (
-                    post.replies.map((reply) => (
-                      <View
-                        key={reply.id}
-                        style={{
-                          borderRadius: 20,
-                          borderCurve: "continuous",
-                          backgroundColor: theme.panelBg,
-                          padding: 14,
-                          gap: 6,
-                        }}
-                      >
-                        <Text style={{ color: theme.text, fontFamily: "Inter_700Bold" }}>
-                          {reply.author.name} • {reply.author.role}
-                        </Text>
-                        <Text style={{ color: theme.textMuted, lineHeight: 21 }}>{reply.body}</Text>
-                        <Text style={{ color: theme.textSoft }}>{formatTimestamp(reply.createdAt)}</Text>
-                      </View>
-                    ))
-                  ) : (
-                    <Text style={{ color: theme.textMuted }}>No replies yet.</Text>
-                  )}
                 </View>
-
-                <View style={{ gap: 10 }}>
-                  <InputField
-                    label="Reply"
-                    value={replyDrafts[post.id] ?? ""}
-                    onChangeText={(value) =>
-                      setReplyDrafts((current) => ({
-                        ...current,
-                        [post.id]: value,
-                      }))
-                    }
-                    placeholder="Ask a question or claim the cloth."
-                    multiline
-                  />
-                  <ActionButton
-                    label={createReply.isPending ? "Replying..." : "Reply to thread"}
-                    onPress={() => submitReply(post.id)}
-                    loading={createReply.isPending}
-                  />
-                </View>
-              </View>
+              </Pressable>
             ))
           ) : (
             <Text style={{ color: theme.textMuted, lineHeight: 22 }}>
-              No threads yet. The first student who gets an extra cloth should post it here.
+              No threads yet. Post the first extra cloth image here.
             </Text>
           )}
         </View>

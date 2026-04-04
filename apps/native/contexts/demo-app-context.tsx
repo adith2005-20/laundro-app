@@ -472,25 +472,8 @@ function buildSeed(): DemoSeed {
         createdAt: nowIso(),
       },
     ],
-    forumPosts: [
-      {
-        id: "forum-post-1",
-        userId: ownerId,
-        title: "Extra black hoodie received",
-        description: "I received an extra black hoodie in today’s batch. Posting here so the owner can identify it.",
-        proofImageUrl: "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=900&q=80",
-        createdAt: nowIso(),
-      },
-    ],
-    forumReplies: [
-      {
-        id: "forum-reply-1",
-        postId: "forum-post-1",
-        userId: proxyId,
-        body: "That looks close to mine. Can you share the size tag once you check?",
-        createdAt: nowIso(),
-      },
-    ],
+    forumPosts: [],
+    forumReplies: [],
     notifications: [],
     recentScans: [],
     currentUserId: ownerId,

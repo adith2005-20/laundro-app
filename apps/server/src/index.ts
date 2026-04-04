@@ -6,18 +6,21 @@ import { env } from "@laundro/env/server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { UTApi, UTFile } from "uploadthing/server";
 import { z } from "zod";
 
 const app = new Hono();
-const serverDir = dirname(fileURLToPath(import.meta.url));
-const uploadDir = join(serverDir, "../uploads/forum");
+const utapi = new UTApi({
+  token: env.UPLOADTING_KEY,
+});
+const allowedOrigins = env.CORS_ORIGIN.split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 const uploadSchema = z.object({
   base64: z.string().min(1),
   mimeType: z.string().min(1),
+  fileName: z.string().min(1).max(255).optional(),
 });
 
 function getExtensionFromMimeType(mimeType: string) {
@@ -36,27 +39,25 @@ function getExtensionFromMimeType(mimeType: string) {
   }
 }
 
-function getMimeTypeFromExtension(extension: string) {
-  switch (extension.toLowerCase()) {
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".png":
-      return "image/png";
-    case ".webp":
-      return "image/webp";
-    case ".heic":
-      return "image/heic";
-    default:
-      return "application/octet-stream";
-  }
-}
-
 app.use(logger());
 app.use(
   "/*",
   cors({
-    origin: env.CORS_ORIGIN,
+    origin: (origin) => {
+      if (!origin) {
+        return allowedOrigins[0] ?? "";
+      }
+
+      if (allowedOrigins.includes(origin)) {
+        return origin;
+      }
+
+      if (env.NODE_ENV === "development") {
+        return origin;
+      }
+
+      return "";
+    },
     allowMethods: ["GET", "POST", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization"],
     credentials: true,
@@ -81,40 +82,27 @@ app.post("/api/uploads/forum-image", async (c) => {
 
   try {
     const extension = getExtensionFromMimeType(payload.data.mimeType);
-    const fileName = `${Date.now()}-${crypto.randomUUID()}.${extension}`;
+    const safeBaseName = (payload.data.fileName ?? `forum-${Date.now()}`)
+      .replace(/\.[^.]+$/, "")
+      .replace(/[^a-zA-Z0-9-_]/g, "-")
+      .slice(0, 80);
+    const fileName = `${safeBaseName || "forum-image"}-${crypto.randomUUID()}.${extension}`;
     const base64 = payload.data.base64.includes(",")
       ? payload.data.base64.split(",").at(-1) ?? payload.data.base64
       : payload.data.base64;
-
-    await mkdir(uploadDir, { recursive: true });
-    await writeFile(join(uploadDir, fileName), Buffer.from(base64, "base64"));
+    const file = new UTFile([Buffer.from(base64, "base64")], fileName, {
+      lastModified: Date.now(),
+    });
+    const result = await utapi.uploadFiles(file);
+    if (result.error || !result.data) {
+      return c.json({ message: result.error?.message ?? "Unable to upload image" }, 400);
+    }
 
     return c.json({
-      imageUrl: `${new URL(c.req.url).origin}/uploads/forum/${fileName}`,
+      imageUrl: result.data.ufsUrl,
     });
   } catch {
     return c.json({ message: "Unable to store image" }, 400);
-  }
-});
-
-app.get("/uploads/forum/:fileName", async (c) => {
-  const fileName = c.req.param("fileName");
-  if (!fileName || fileName.includes("/") || fileName.includes("\\")) {
-    return c.notFound();
-  }
-
-  const filePath = join(uploadDir, fileName);
-
-  try {
-    const file = await readFile(filePath);
-    return new Response(file, {
-      headers: {
-        "Content-Type": getMimeTypeFromExtension(extname(fileName)),
-        "Cache-Control": "public, max-age=31536000, immutable",
-      },
-    });
-  } catch {
-    return c.notFound();
   }
 });
 
@@ -138,6 +126,7 @@ serve(
   {
     fetch: app.fetch,
     port: 3000,
+    hostname: "0.0.0.0",
   },
   (info) => {
     console.log(`Server is running on http://localhost:${info.port}`);
