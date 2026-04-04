@@ -32,6 +32,14 @@ type DemoSchedule = {
   roomNumber: string;
 };
 
+type DemoRack = {
+  id: string;
+  name: string;
+  block: string;
+  qrCode: string;
+  createdAt: string;
+};
+
 type DemoOrder = {
   id: string;
   userId: string;
@@ -42,6 +50,8 @@ type DemoOrder = {
   status: LaundryStatus;
   submittedAt: string | null;
   washedAt: string | null;
+  rackId: string | null;
+  rackPlacedAt: string | null;
   collectedAt: string | null;
   collectedByUserId: string | null;
 };
@@ -74,11 +84,12 @@ type DemoNotification = {
 
 type DemoScanEvent = {
   id: string;
-  stage: "submitted" | "washed" | "collected";
+  stage: "submitted" | "washing" | "rack" | "collected";
   message: string;
   studentName: string;
   tagCode: string;
   note: string | null;
+  rackLabel?: string | null;
   createdAt: string;
 };
 
@@ -103,6 +114,7 @@ type DemoSeed = {
   users: DemoUser[];
   tags: DemoTag[];
   schedules: DemoSchedule[];
+  racks: DemoRack[];
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
@@ -118,6 +130,7 @@ type DemoAppContextValue = {
   users: DemoUser[];
   tags: DemoTag[];
   schedules: DemoSchedule[];
+  racks: DemoRack[];
   orders: DemoOrder[];
   proxies: DemoProxy[];
   grievances: DemoGrievance[];
@@ -163,6 +176,10 @@ type DemoAppContextValue = {
     status: GrievanceStatus;
     adminNotes?: string;
   }) => { message: string };
+  adminCreateRack: (input: {
+    name: string;
+    block: string;
+  }) => { message: string; rack: DemoRack };
   studentSetClothesCount: (input: { clothesCount: number; note?: string }) => { message: string };
   studentSetProxy: (input: { registrationNumber?: string }) => { message: string };
   studentCreateGrievance: (input: {
@@ -179,10 +196,21 @@ type DemoAppContextValue = {
     postId: string;
     body: string;
   }) => { message: string };
-  workerScanLaundry: (input: { tagCode: string }) => {
+  workerProcessLaundry: (input: { mode: "submission" | "washing"; tagCode: string }) => {
     message: string;
-    stage: "submitted" | "washed";
-    shouldNotifyStudent: boolean;
+    stage: "submitted" | "washing";
+    studentName: string;
+    note: string | null;
+  };
+  workerPlaceLaundryOnRack: (input: {
+    tagCode: string;
+    rackQrCode: string;
+  }) => {
+    message: string;
+    stage: "rack";
+    studentName: string;
+    rackLabel: string;
+    note: string | null;
   };
   studentCollectLaundry: (input: { tagCode: string }) => { message: string; collectedBy: "owner" | "proxy" };
 };
@@ -201,6 +229,31 @@ function toIsoDate(date: Date) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function normalizeRackBlock(value: string) {
+  return value.trim().toUpperCase();
+}
+
+function normalizeRackName(value: string) {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function buildRackQrCode(block: string, name: string) {
+  const normalizedName = normalizeRackName(name)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  if (!normalizedName) {
+    throw new Error("Rack name must include letters or numbers");
+  }
+
+  return `RACK:${normalizeRackBlock(block)}:${normalizedName}`;
+}
+
+function formatRackLabel(rack: { block: string; name: string }) {
+  return `${rack.block}-${rack.name}`;
 }
 
 function buildSeed(): DemoSeed {
@@ -397,6 +450,7 @@ function buildSeed(): DemoSeed {
         roomNumber: "203",
       },
     ],
+    racks: [],
     orders: [
       {
         id: "order-1",
@@ -408,6 +462,8 @@ function buildSeed(): DemoSeed {
         status: "scheduled",
         submittedAt: null,
         washedAt: null,
+        rackId: null,
+        rackPlacedAt: null,
         collectedAt: null,
         collectedByUserId: null,
       },
@@ -421,6 +477,8 @@ function buildSeed(): DemoSeed {
         status: "submitted",
         submittedAt: nowIso(),
         washedAt: null,
+        rackId: null,
+        rackPlacedAt: null,
         collectedAt: null,
         collectedByUserId: null,
       },
@@ -431,9 +489,11 @@ function buildSeed(): DemoSeed {
         serviceDate: toIsoDate(thursdayThisWeek),
         clothesCount: 5,
         note: "No fabric softener please.",
-        status: "washed",
+        status: "submitted",
         submittedAt: nowIso(),
         washedAt: nowIso(),
+        rackId: null,
+        rackPlacedAt: null,
         collectedAt: null,
         collectedByUserId: null,
       },
@@ -511,6 +571,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
       users: seed.users,
       tags: seed.tags,
       schedules: seed.schedules,
+      racks: seed.racks,
       orders: seed.orders,
       proxies: seed.proxies,
       grievances: seed.grievances,
@@ -769,6 +830,40 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         }
         return { message };
       },
+      adminCreateRack(input) {
+        const block = normalizeRackBlock(input.block);
+        const name = normalizeRackName(input.name);
+
+        if (!block || !name) {
+          throw new Error("Rack block and rack name are both required");
+        }
+
+        const existingRack = seed.racks.find(
+          (item) => item.block === block && item.name.toLowerCase() === name.toLowerCase(),
+        );
+
+        if (existingRack) {
+          throw new Error("A rack with this name already exists in that block");
+        }
+
+        const rack = {
+          id: `rack-${seed.racks.length + 1}`,
+          name,
+          block,
+          qrCode: buildRackQrCode(block, name),
+          createdAt: nowIso(),
+        };
+
+        setSeed((current) => ({
+          ...current,
+          racks: current.racks.concat(rack),
+        }));
+
+        return {
+          message: `Rack ${formatRackLabel(rack)} created`,
+          rack,
+        };
+      },
       studentSetClothesCount(input) {
         const count = Math.max(0, Math.min(100, input.clothesCount));
         const noteValue = input.note?.trim() || null;
@@ -821,6 +916,8 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
               status: "scheduled",
               submittedAt: null,
               washedAt: null,
+              rackId: null,
+              rackPlacedAt: null,
               collectedAt: null,
               collectedByUserId: null,
             }),
@@ -935,7 +1032,7 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
 
         return { message: "Reply added" };
       },
-      workerScanLaundry(input) {
+      workerProcessLaundry(input) {
         const tagCode = input.tagCode.trim().toUpperCase();
         const tag = seed.tags.find((item) => item.code === tagCode);
         if (!tag?.assignedUserId || tag.status !== "assigned") {
@@ -943,128 +1040,258 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         }
 
         const owner = seed.users.find((item) => item.id === tag.assignedUserId);
-        if (!owner?.block || !owner.roomNumber) {
-          throw new Error("Student profile is incomplete");
+        if (!owner) {
+          throw new Error("Student profile is missing");
         }
 
-        const today = toIsoDate(new Date());
-        const schedule = seed.schedules.find(
-          (item) => item.serviceDate === today && item.block === owner.block && item.roomNumber === owner.roomNumber,
-        );
-        if (!schedule) {
-          throw new Error("Today is not this student's laundry day");
-        }
+        const processingOrder = [...seed.orders]
+          .filter(
+            (item) =>
+              item.userId === owner.id && (item.status === "submitted" || item.status === "washed"),
+          )
+          .sort((left, right) => compareDate(right.serviceDate, left.serviceDate))[0];
 
-        const existingOrder = seed.orders.find((item) => item.userId === owner.id && item.serviceDate === today);
-        let nextSeed = seed;
-        let result: DemoAppContextValue["workerScanLaundry"] extends (...args: any[]) => infer T ? T : never = {
-          message: "Laundry submitted successfully",
-          stage: "submitted",
-          shouldNotifyStudent: false,
-        };
-        if (!existingOrder || existingOrder.status === "scheduled") {
-          const orderId = existingOrder?.id ?? `order-${seed.orders.length + 1}`;
-          result = {
+        if (input.mode === "submission") {
+          if (!owner.block || !owner.roomNumber) {
+            throw new Error("Student profile is incomplete");
+          }
+
+          const today = toIsoDate(new Date());
+          const schedule = seed.schedules.find(
+            (item) =>
+              item.serviceDate === today &&
+              item.block === owner.block &&
+              item.roomNumber === owner.roomNumber,
+          );
+
+          if (!schedule) {
+            throw new Error("Today is not this student's laundry day");
+          }
+
+          const existingOrder = seed.orders.find(
+            (item) => item.userId === owner.id && item.serviceDate === today,
+          );
+          const scannedAt = nowIso();
+          let nextSeed = seed;
+          let result: DemoAppContextValue["workerProcessLaundry"] extends (...args: any[]) => infer T ? T : never = {
             message: "Laundry submitted successfully",
             stage: "submitted",
-            shouldNotifyStudent: false,
+            studentName: owner.name,
+            note: existingOrder?.note ?? null,
           };
 
-          nextSeed = {
-            ...seed,
-            orders: existingOrder
-              ? seed.orders.map((item) =>
-                  item.id === existingOrder.id
-                    ? {
-                        ...item,
-                        tagId: tag.id,
-                        status: "submitted",
-                        submittedAt: nowIso(),
-                      }
-                    : item,
-                )
-              : seed.orders.concat({
-                  id: orderId,
-                  userId: owner.id,
+          if (!existingOrder || existingOrder.status === "scheduled") {
+            const orderId = existingOrder?.id ?? `order-${seed.orders.length + 1}`;
+            nextSeed = {
+              ...seed,
+              orders: existingOrder
+                ? seed.orders.map((item) =>
+                    item.id === existingOrder.id
+                      ? {
+                          ...item,
+                          tagId: tag.id,
+                          status: "submitted",
+                          submittedAt: scannedAt,
+                          washedAt: null,
+                          rackId: null,
+                          rackPlacedAt: null,
+                        }
+                      : item,
+                  )
+                : seed.orders.concat({
+                    id: orderId,
+                    userId: owner.id,
+                    tagId: tag.id,
+                    serviceDate: today,
+                    clothesCount: 0,
+                    note: null,
+                    status: "submitted",
+                    submittedAt: scannedAt,
+                    washedAt: null,
+                    rackId: null,
+                    rackPlacedAt: null,
+                    collectedAt: null,
+                    collectedByUserId: null,
+                  }),
+              recentScans: [
+                {
+                  id: `scan-${seed.recentScans.length + 1}`,
+                  stage: "submitted" as const,
+                  message: "Laundry submitted successfully",
+                  studentName: owner.name,
+                  tagCode,
+                  note: existingOrder?.note ?? null,
+                  createdAt: scannedAt,
+                },
+                ...seed.recentScans,
+              ].slice(0, 8),
+            };
+          } else if (existingOrder.status === "submitted") {
+            throw new Error(
+              existingOrder.washedAt
+                ? "Laundry is already marked washed. Switch to keep in rack mode next."
+                : "Laundry has already been submitted",
+            );
+          } else if (existingOrder.status === "washed") {
+            throw new Error(
+              existingOrder.rackId
+                ? `Laundry is already on rack ${formatRackLabel(
+                  seed.racks.find((item) => item.id === existingOrder.rackId) ?? {
+                    block: owner.block ?? "",
+                    name: "assigned",
+                  },
+                )}`
+                : "Laundry is already washed. Scan the rack next.",
+            );
+          } else {
+            throw new Error("This cycle has already been collected");
+          }
+
+          if (nextSeed !== seed) {
+            setSeed(nextSeed);
+          }
+
+          return result;
+        }
+
+        if (!processingOrder) {
+          throw new Error("No submitted laundry bag is waiting for washing");
+        }
+
+        if (processingOrder.status === "washed" || processingOrder.washedAt) {
+          throw new Error(
+            processingOrder.rackId
+              ? `Laundry is already on rack ${formatRackLabel(
+                seed.racks.find((item) => item.id === processingOrder.rackId) ?? {
+                  block: owner.block ?? "",
+                  name: "assigned",
+                },
+              )}`
+              : "Laundry is already marked washed. Switch to keep in rack mode next.",
+          );
+        }
+
+        const washedAt = nowIso();
+        setSeed((current) => ({
+          ...current,
+          orders: current.orders.map((item) =>
+            item.id === processingOrder.id
+              ? {
+                  ...item,
                   tagId: tag.id,
-                  serviceDate: today,
-                  clothesCount: 0,
-                  note: null,
-                  status: "submitted",
-                  submittedAt: nowIso(),
-                  washedAt: null,
-                  collectedAt: null,
-                  collectedByUserId: null,
-                }),
-            recentScans: [
-              {
-                id: `scan-${seed.recentScans.length + 1}`,
-                stage: "submitted" as const,
-                message: "Laundry submitted successfully",
-                studentName: owner.name,
-                tagCode,
-                note: existingOrder?.note ?? null,
-                createdAt: nowIso(),
-              },
-              ...seed.recentScans,
-            ].slice(0, 8),
-          };
-        } else if (existingOrder.status === "submitted") {
-          result = {
-            message: "Laundry marked as washed",
-            stage: "washed",
-            shouldNotifyStudent: true,
-          };
+                  washedAt,
+                }
+              : item,
+          ),
+          recentScans: [
+            {
+              id: `scan-${current.recentScans.length + 1}`,
+              stage: "washing" as const,
+              message: "Laundry marked washed",
+              studentName: owner.name,
+              tagCode,
+              note: processingOrder.note ?? null,
+              createdAt: washedAt,
+            },
+            ...current.recentScans,
+          ].slice(0, 8),
+        }));
 
-          nextSeed = {
-            ...seed,
-            orders: seed.orders.map((item) =>
-              item.id === existingOrder.id
-                ? {
-                    ...item,
-                    status: "washed",
-                    washedAt: nowIso(),
-                  }
-                : item,
-            ),
-            recentScans: [
-              {
-                id: `scan-${seed.recentScans.length + 1}`,
-                stage: "washed" as const,
-                message: "Laundry marked as washed",
-                studentName: owner.name,
-                tagCode,
-                note: existingOrder.note ?? null,
-                createdAt: nowIso(),
-              },
-              ...seed.recentScans,
-            ].slice(0, 8),
-            notifications: [
-              {
-                id: `notification-${seed.notifications.length + 1}`,
-                userId: owner.id,
-                title: "Laundry washed",
-                body: `Your bag ${tagCode} is washed and ready for collection.`,
-                createdAt: nowIso(),
-              },
-              ...seed.notifications,
-            ],
-          };
-        } else if (existingOrder.status === "washed") {
-          result = {
-            message: "Laundry is already marked as washed",
-            stage: "washed",
-            shouldNotifyStudent: false,
-          };
-        } else {
-          throw new Error("This bag has already been collected");
+        return {
+          message: "Laundry marked washed. Scan the rack next.",
+          stage: "washing",
+          studentName: owner.name,
+          note: processingOrder.note ?? null,
+        };
+      },
+      workerPlaceLaundryOnRack(input) {
+        const tagCode = input.tagCode.trim().toUpperCase();
+        const rackQrCode = input.rackQrCode.trim().toUpperCase();
+        const tag = seed.tags.find((item) => item.code === tagCode);
+        if (!tag?.assignedUserId || tag.status !== "assigned") {
+          throw new Error("This tag is not assigned");
         }
 
-        if (nextSeed !== seed) {
-          setSeed(nextSeed);
+        const owner = seed.users.find((item) => item.id === tag.assignedUserId);
+        if (!owner) {
+          throw new Error("Student profile is missing");
         }
 
-        return result;
+        const rack = seed.racks.find((item) => item.qrCode === rackQrCode);
+        if (!rack) {
+          throw new Error("Rack QR is not mapped to any rack");
+        }
+
+        const processingOrder = [...seed.orders]
+          .filter(
+            (item) =>
+              item.userId === owner.id && (item.status === "submitted" || item.status === "washed"),
+          )
+          .sort((left, right) => compareDate(right.serviceDate, left.serviceDate))[0];
+
+        if (!processingOrder) {
+          throw new Error("No washed laundry bag is waiting for rack placement");
+        }
+
+        if (!processingOrder.washedAt && processingOrder.status !== "washed") {
+          throw new Error("Use washing mode before keeping this bag on a rack");
+        }
+
+        if (processingOrder.rackId) {
+          const existingRack = seed.racks.find((item) => item.id === processingOrder.rackId);
+          throw new Error(
+            `Laundry is already on rack ${formatRackLabel(existingRack ?? rack)}`,
+          );
+        }
+
+        const rackPlacedAt = nowIso();
+        const rackLabel = formatRackLabel(rack);
+        setSeed((current) => ({
+          ...current,
+          orders: current.orders.map((item) =>
+            item.id === processingOrder.id
+              ? {
+                  ...item,
+                  tagId: tag.id,
+                  status: "washed",
+                  washedAt: item.washedAt ?? rackPlacedAt,
+                  rackId: rack.id,
+                  rackPlacedAt,
+                }
+              : item,
+          ),
+          recentScans: [
+            {
+              id: `scan-${current.recentScans.length + 1}`,
+              stage: "rack" as const,
+              message: `Laundry kept on rack ${rackLabel}`,
+              studentName: owner.name,
+              tagCode,
+              note: processingOrder.note ?? null,
+              rackLabel,
+              createdAt: rackPlacedAt,
+            },
+            ...current.recentScans,
+          ].slice(0, 8),
+          notifications: [
+            {
+              id: `notification-${current.notifications.length + 1}`,
+              userId: owner.id,
+              title: "Laundry ready to collect",
+              body: `Your bag ${tagCode} is ready for collection on rack ${rackLabel}.`,
+              createdAt: rackPlacedAt,
+            },
+            ...current.notifications,
+          ],
+        }));
+
+        return {
+          message: `Laundry kept on rack ${rackLabel}`,
+          stage: "rack",
+          studentName: owner.name,
+          rackLabel,
+          note: processingOrder.note ?? null,
+        };
       },
       studentCollectLaundry(input) {
         const tagCode = input.tagCode.trim().toUpperCase();
@@ -1089,11 +1316,13 @@ export function DemoAppProvider({ children }: PropsWithChildren) {
         collectedBy = isOwner ? "owner" : "proxy";
 
         const washedOrder = seed.orders
-          .filter((item) => item.userId === tag.assignedUserId && item.status === "washed")
+          .filter(
+            (item) => item.userId === tag.assignedUserId && item.status === "washed" && !!item.rackId,
+          )
           .sort((left, right) => compareDate(right.serviceDate, left.serviceDate))[0];
 
         if (!washedOrder) {
-          throw new Error("No washed laundry is ready for collection");
+          throw new Error("No rack-ready laundry is available for collection");
         }
 
         setSeed({

@@ -9,11 +9,12 @@ import {
   laundryOpenSlot,
   laundryOpenSlotBooking,
   laundryProxy,
+  laundryRack,
   laundrySchedule,
   laundryTag,
 } from "@laundro/db/schema/laundry";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -33,6 +34,24 @@ import {
 
 const grievanceCategorySchema = z.enum(["general", "missing_clothes"]);
 const grievanceStatusSchema = z.enum(["open", "in_progress", "resolved"]);
+const workerScanModeSchema = z.enum(["submission", "washing"]);
+
+const laundryOrderWithRackSelect = {
+  id: laundryOrder.id,
+  serviceDate: laundryOrder.serviceDate,
+  clothesCount: laundryOrder.clothesCount,
+  note: laundryOrder.note,
+  source: laundryOrder.source,
+  status: laundryOrder.status,
+  submittedAt: laundryOrder.submittedAt,
+  washedAt: laundryOrder.washedAt,
+  rackPlacedAt: laundryOrder.rackPlacedAt,
+  collectedAt: laundryOrder.collectedAt,
+  rackId: laundryRack.id,
+  rackName: laundryRack.name,
+  rackBlock: laundryRack.block,
+  rackQrCode: laundryRack.qrCode,
+};
 
 function getTodayDate() {
   return new Date().toISOString().slice(0, 10);
@@ -62,6 +81,51 @@ function getUtcWeekStart(date = new Date()) {
   const diff = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
   dayStart.setUTCDate(dayStart.getUTCDate() + diff);
   return dayStart;
+}
+
+function normalizeRackBlock(value: string) {
+  return value.trim().toUpperCase();
+}
+
+function normalizeRackName(value: string) {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function buildRackQrCode(block: string, name: string) {
+  const normalizedBlock = normalizeRackBlock(block);
+  const normalizedName = normalizeRackName(name)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  if (!normalizedName) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Rack name must include letters or numbers",
+    });
+  }
+
+  return `RACK:${normalizedBlock}:${normalizedName}`;
+}
+
+function formatRackLabel(rack: {
+  block?: string | null;
+  name?: string | null;
+  rackBlock?: string | null;
+  rackName?: string | null;
+}) {
+  const block = rack.block ?? rack.rackBlock;
+  const name = rack.name ?? rack.rackName;
+
+  if (!name) {
+    return "Rack pending";
+  }
+
+  if (!block) {
+    return name;
+  }
+
+  return `${block}-${name}`;
 }
 
 async function getUserProfile(userId: string) {
@@ -134,21 +198,83 @@ async function getNextScheduleForUser(profile: Awaited<ReturnType<typeof getUser
 }
 
 async function getLatestOrderForUser(userId: string) {
-  const [order] = await db
-    .select({
-      id: laundryOrder.id,
-      serviceDate: laundryOrder.serviceDate,
-      clothesCount: laundryOrder.clothesCount,
-      note: laundryOrder.note,
-      source: laundryOrder.source,
-      status: laundryOrder.status,
-      submittedAt: laundryOrder.submittedAt,
-      washedAt: laundryOrder.washedAt,
-      collectedAt: laundryOrder.collectedAt,
-    })
+  const [activeOrder] = await db
+    .select(laundryOrderWithRackSelect)
     .from(laundryOrder)
+    .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
+    .where(
+      and(
+        eq(laundryOrder.userId, userId),
+        inArray(laundryOrder.status, ["submitted", "washed"]),
+      ),
+    )
+    .orderBy(desc(laundryOrder.serviceDate))
+    .limit(1);
+
+  if (activeOrder) {
+    return activeOrder;
+  }
+
+  const [scheduledOrder] = await db
+    .select(laundryOrderWithRackSelect)
+    .from(laundryOrder)
+    .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
+    .where(and(eq(laundryOrder.userId, userId), eq(laundryOrder.status, "scheduled")))
+    .orderBy(desc(laundryOrder.serviceDate))
+    .limit(1);
+
+  if (scheduledOrder) {
+    return scheduledOrder;
+  }
+
+  const [latestOrder] = await db
+    .select(laundryOrderWithRackSelect)
+    .from(laundryOrder)
+    .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
     .where(eq(laundryOrder.userId, userId))
     .orderBy(desc(laundryOrder.serviceDate))
+    .limit(1);
+
+  return latestOrder ?? null;
+}
+
+async function getAssignedTagRecordByCode(tagCode: string) {
+  const [tagRecord] = await db
+    .select({
+      id: laundryTag.id,
+      code: laundryTag.code,
+      status: laundryTag.status,
+      assignedUserId: laundryTag.assignedUserId,
+    })
+    .from(laundryTag)
+    .where(eq(laundryTag.code, tagCode))
+    .limit(1);
+
+  if (!tagRecord?.assignedUserId || tagRecord.status !== "assigned") {
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "This tag is not assigned to any student",
+    });
+  }
+
+  return {
+    ...tagRecord,
+    assignedUserId: tagRecord.assignedUserId,
+  };
+}
+
+async function getLatestProcessingOrderForUser(userId: string) {
+  const [order] = await db
+    .select(laundryOrderWithRackSelect)
+    .from(laundryOrder)
+    .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
+    .where(
+      and(
+        eq(laundryOrder.userId, userId),
+        inArray(laundryOrder.status, ["submitted", "washed"]),
+      ),
+    )
+    .orderBy(desc(laundryOrder.serviceDate), desc(laundryOrder.updatedAt))
     .limit(1);
 
   return order ?? null;
@@ -322,6 +448,14 @@ function getStudentStatusCard({
   openSlotBooking: Awaited<ReturnType<typeof getActiveOpenSlotBookingForUser>>;
 }) {
   if (latestOrder?.status === "submitted") {
+    if (latestOrder.washedAt && !latestOrder.rackId) {
+      return {
+        headline: "Laundry is washed",
+        subheadline: "The worker is placing it on a rack before collection opens.",
+        status: "submitted" as const,
+      };
+    }
+
     return {
       headline: "Laundry submitted",
       subheadline: "Your bag is with the dhobi. The next scan will mark it washed.",
@@ -330,10 +464,14 @@ function getStudentStatusCard({
   }
 
   if (latestOrder?.status === "washed") {
+    const rackLabel = latestOrder.rackId ? formatRackLabel(latestOrder) : null;
+
     return {
-      headline: "Laundry is ready",
-      subheadline: "Your clothes are washed. Head to collection and scan the tag once.",
-      status: latestOrder.status,
+      headline: rackLabel ? "Laundry is ready" : "Laundry is washed",
+      subheadline: rackLabel
+        ? `Your clothes are ready on rack ${rackLabel}. Scan the tag once at collection.`
+        : "Your clothes are washed. The worker is placing them on a rack now.",
+      status: rackLabel ? latestOrder.status : ("submitted" as const),
     };
   }
 
@@ -441,7 +579,12 @@ export const appRouter = router({
           clothesCount: laundryOrder.clothesCount,
           submittedAt: laundryOrder.submittedAt,
           washedAt: laundryOrder.washedAt,
+          rackId: laundryOrder.rackId,
+          rackPlacedAt: laundryOrder.rackPlacedAt,
           collectedAt: laundryOrder.collectedAt,
+          rackName: laundryRack.name,
+          rackBlock: laundryRack.block,
+          rackQrCode: laundryRack.qrCode,
         })
         .from(laundrySchedule)
         .innerJoin(
@@ -463,6 +606,7 @@ export const appRouter = router({
           laundryTag,
           and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
         )
+        .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
         .where(eq(laundrySchedule.serviceDate, today))
         .orderBy(asc(laundrySchedule.block), asc(laundrySchedule.roomNumber), asc(user.name)),
       db
@@ -479,7 +623,12 @@ export const appRouter = router({
           clothesCount: laundryOrder.clothesCount,
           submittedAt: laundryOrder.submittedAt,
           washedAt: laundryOrder.washedAt,
+          rackId: laundryOrder.rackId,
+          rackPlacedAt: laundryOrder.rackPlacedAt,
           collectedAt: laundryOrder.collectedAt,
+          rackName: laundryRack.name,
+          rackBlock: laundryRack.block,
+          rackQrCode: laundryRack.qrCode,
         })
         .from(laundryOpenSlotBooking)
         .innerJoin(user, eq(laundryOpenSlotBooking.userId, user.id))
@@ -495,6 +644,7 @@ export const appRouter = router({
           laundryTag,
           and(eq(laundryTag.assignedUserId, user.id), eq(laundryTag.status, "assigned")),
         )
+        .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
         .where(
           and(
             eq(laundryOpenSlotBooking.serviceDate, today),
@@ -517,7 +667,12 @@ export const appRouter = router({
       clothesCount: number;
       submittedAt: Date | null;
       washedAt: Date | null;
+      rackId: string | null;
+      rackPlacedAt: Date | null;
       collectedAt: Date | null;
+      rackName: string | null;
+      rackBlock: string | null;
+      rackQrCode: string | null;
       accessType: "scheduled" | "open_slot";
       serviceLabel: string;
     }> = [
@@ -548,12 +703,17 @@ export const appRouter = router({
         serviceDate: laundryOrder.serviceDate,
         submittedAt: laundryOrder.submittedAt,
         washedAt: laundryOrder.washedAt,
+        rackPlacedAt: laundryOrder.rackPlacedAt,
         collectedAt: laundryOrder.collectedAt,
         updatedAt: laundryOrder.updatedAt,
+        rackName: laundryRack.name,
+        rackBlock: laundryRack.block,
+        rackQrCode: laundryRack.qrCode,
       })
       .from(laundryOrder)
       .innerJoin(user, eq(laundryOrder.userId, user.id))
       .leftJoin(laundryTag, eq(laundryOrder.tagId, laundryTag.id))
+      .leftJoin(laundryRack, eq(laundryOrder.rackId, laundryRack.id))
       .where(
         and(
           eq(laundryOrder.serviceDate, today),
@@ -814,6 +974,62 @@ export const appRouter = router({
         lostCount: tags.filter((tag) => tag.status === "lost").length,
         tags,
       };
+    }),
+  adminListRacks: adminProcedure.query(async () => {
+    return db
+      .select({
+        id: laundryRack.id,
+        name: laundryRack.name,
+        block: laundryRack.block,
+        qrCode: laundryRack.qrCode,
+        createdAt: laundryRack.createdAt,
+      })
+      .from(laundryRack)
+      .orderBy(asc(laundryRack.block), asc(laundryRack.name), desc(laundryRack.createdAt));
+  }),
+  adminCreateRack: adminProcedure
+    .input(
+      z.object({
+        name: z.string().trim().min(1).max(60),
+        block: z.string().trim().min(1).max(20),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const block = normalizeRackBlock(input.block);
+      const name = normalizeRackName(input.name);
+      const qrCode = buildRackQrCode(block, name);
+
+      const [existingRack] = await db
+        .select({ id: laundryRack.id })
+        .from(laundryRack)
+        .where(and(eq(laundryRack.block, block), eq(laundryRack.name, name)))
+        .limit(1);
+
+      if (existingRack) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "A rack with this name already exists in that block",
+        });
+      }
+
+      const [createdRack] = await db
+        .insert(laundryRack)
+        .values({
+          id: crypto.randomUUID(),
+          name,
+          block,
+          qrCode,
+          createdByUserId: ctx.session.user.id,
+        })
+        .returning({
+          id: laundryRack.id,
+          name: laundryRack.name,
+          block: laundryRack.block,
+          qrCode: laundryRack.qrCode,
+          createdAt: laundryRack.createdAt,
+        });
+
+      return createdRack;
     }),
   adminCreateMonthlySchedule: adminProcedure
     .input(
@@ -1936,31 +2152,16 @@ export const appRouter = router({
         },
       };
     }),
-  workerScanLaundry: workerProcedure
+  workerProcessLaundry: workerProcedure
     .input(
       z.object({
+        mode: workerScanModeSchema,
         tagCode: z.string().trim().min(1),
       }),
     )
     .mutation(async ({ input }) => {
-      const [tagRecord] = await db
-        .select({
-          id: laundryTag.id,
-          code: laundryTag.code,
-          status: laundryTag.status,
-          assignedUserId: laundryTag.assignedUserId,
-        })
-        .from(laundryTag)
-        .where(eq(laundryTag.code, input.tagCode))
-        .limit(1);
-
-      if (!tagRecord?.assignedUserId || tagRecord.status !== "assigned") {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "This tag is not assigned to any student",
-        });
-      }
-
+      const tagCode = input.tagCode.trim().toUpperCase();
+      const tagRecord = await getAssignedTagRecordByCode(tagCode);
       const owner = await getUserProfile(tagRecord.assignedUserId);
       const today = getTodayDate();
       const access = await getLaundryAccessForDate(owner, owner.id, today);
@@ -1988,7 +2189,6 @@ export const appRouter = router({
           ),
         )
         .limit(1);
-
       const now = new Date();
       const successMessage = access.source === "open_slot"
         ? "Open bag accepted successfully"
@@ -1997,163 +2197,299 @@ export const appRouter = router({
         ? "Open bag marked as washed"
         : "Laundry marked as washed";
 
-      if (!existingOrder) {
-        const [createdOrder] = await db
-          .insert(laundryOrder)
-          .values({
-            id: crypto.randomUUID(),
-            userId: owner.id,
-            tagId: tagRecord.id,
-            serviceDate: access.serviceDate,
-            source: access.source,
-            status: "submitted",
-            submittedAt: now,
-          })
-          .returning({
-            id: laundryOrder.id,
-            source: laundryOrder.source,
-            status: laundryOrder.status,
-            serviceDate: laundryOrder.serviceDate,
-          });
+      if (input.mode === "submission") {
+        if (!existingOrder) {
+          const [createdOrder] = await db
+            .insert(laundryOrder)
+            .values({
+              id: crypto.randomUUID(),
+              userId: owner.id,
+              tagId: tagRecord.id,
+              serviceDate: access.serviceDate,
+              source: access.source,
+              status: "submitted",
+              submittedAt: now,
+            })
+            .returning({
+              id: laundryOrder.id,
+              source: laundryOrder.source,
+              status: laundryOrder.status,
+              serviceDate: laundryOrder.serviceDate,
+            });
 
-        if (!createdOrder) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "Could not create the laundry order",
-          });
+          if (!createdOrder) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Could not create the laundry order",
+            });
+          }
+
+          if (access.openSlotBookingId) {
+            await db
+              .update(laundryOpenSlotBooking)
+              .set({
+                status: "used",
+                orderId: createdOrder.id,
+                usedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
+          }
+
+          return {
+            stage: "submitted",
+            message: successMessage,
+            order: createdOrder,
+            student: owner,
+            note: null,
+            shouldNotifyStudent: false,
+            source: access.source,
+          };
         }
 
-        if (access.openSlotBookingId) {
-          await db
-            .update(laundryOpenSlotBooking)
+        if (existingOrder.status === "scheduled") {
+          const [submittedOrder] = await db
+            .update(laundryOrder)
             .set({
-              status: "used",
-              orderId: createdOrder.id,
-              usedAt: now,
+              tagId: tagRecord.id,
+              source: access.source,
+              status: "submitted",
+              submittedAt: now,
+              washedAt: null,
+              rackId: null,
+              rackPlacedAt: null,
               updatedAt: now,
             })
-            .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
+            .where(eq(laundryOrder.id, existingOrder.id))
+            .returning({
+              id: laundryOrder.id,
+              source: laundryOrder.source,
+              status: laundryOrder.status,
+              serviceDate: laundryOrder.serviceDate,
+            });
+
+          if (!submittedOrder) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Could not update the laundry order to submitted",
+            });
+          }
+
+          if (access.openSlotBookingId) {
+            await db
+              .update(laundryOpenSlotBooking)
+              .set({
+                status: "used",
+                orderId: submittedOrder.id,
+                usedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
+          }
+
+          return {
+            stage: "submitted",
+            message: successMessage,
+            order: submittedOrder,
+            student: owner,
+            note: existingOrder.note ?? null,
+            shouldNotifyStudent: false,
+            source: access.source,
+          };
         }
 
-        return {
-          stage: "submitted",
-          message: successMessage,
-          order: createdOrder,
-          student: owner,
-          note: null,
-          shouldNotifyStudent: false,
-          source: access.source,
-        };
+        if (existingOrder.status === "submitted") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: existingOrder.washedAt
+              ? "Laundry is already marked washed. Switch to keep in rack mode next."
+              : "Laundry has already been submitted",
+          });
+        }
+
+        if (existingOrder.status === "washed") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: existingOrder.rackId
+              ? `Laundry is already on rack ${formatRackLabel(existingOrder)}`
+              : "Laundry is already washed. Scan the rack next.",
+          });
+        }
+
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This cycle has already been collected",
+        });
+      }
+
+      if (!existingOrder) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "No submitted laundry bag is waiting for washing",
+        });
       }
 
       if (existingOrder.status === "scheduled") {
-        const [submittedOrder] = await db
-          .update(laundryOrder)
-          .set({
-            tagId: tagRecord.id,
-            source: access.source,
-            status: "submitted",
-            submittedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(laundryOrder.id, existingOrder.id))
-          .returning({
-            id: laundryOrder.id,
-            source: laundryOrder.source,
-            status: laundryOrder.status,
-            serviceDate: laundryOrder.serviceDate,
-          });
-
-        if (!submittedOrder) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "Could not update the laundry order to submitted",
-          });
-        }
-
-        if (access.openSlotBookingId) {
-          await db
-            .update(laundryOpenSlotBooking)
-            .set({
-              status: "used",
-              orderId: submittedOrder.id,
-              usedAt: now,
-              updatedAt: now,
-            })
-            .where(eq(laundryOpenSlotBooking.id, access.openSlotBookingId));
-        }
-
-        return {
-          stage: "submitted",
-          message: successMessage,
-          order: submittedOrder,
-          student: owner,
-          note: existingOrder.note ?? null,
-          shouldNotifyStudent: false,
-          source: access.source,
-        };
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Use submission mode before washing this bag",
+        });
       }
 
-      if (existingOrder.status === "submitted") {
-        const [washedOrder] = await db
-          .update(laundryOrder)
-          .set({
-            status: "washed",
-            washedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(laundryOrder.id, existingOrder.id))
-          .returning({
-            id: laundryOrder.id,
-            source: laundryOrder.source,
-            status: laundryOrder.status,
-            serviceDate: laundryOrder.serviceDate,
-          });
-
-        if (!washedOrder) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "Could not update the laundry order to washed",
-          });
-        }
-
-        const result = {
-          stage: "washed",
-          message: washedMessage,
-          order: washedOrder,
-          student: owner,
-          note: existingOrder.note ?? null,
-          shouldNotifyStudent: true,
-          source: existingOrder.source,
-        };
-
-        void sendLaundryWashedNotification({
-          userId: owner.id,
-          orderId: washedOrder.id,
-          tagCode: tagRecord.code,
-        }).catch((error) => {
-          console.error("Could not send washed-ready push notification", error);
+      if (existingOrder.status === "submitted" && existingOrder.washedAt) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: existingOrder.rackId
+            ? `Laundry is already on rack ${formatRackLabel(existingOrder)}`
+            : "Laundry is already marked washed. Switch to keep in rack mode next.",
         });
-
-        return result;
       }
 
       if (existingOrder.status === "washed") {
-        return {
-          stage: "washed",
-          message: "Laundry is already marked as washed",
-          order: existingOrder,
-          student: owner,
-          note: existingOrder.note ?? null,
-          shouldNotifyStudent: false,
-          source: existingOrder.source,
-        };
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: existingOrder.rackId
+            ? `Laundry is already on rack ${formatRackLabel(existingOrder)}`
+            : "Laundry is already marked washed. Switch to keep in rack mode next.",
+        });
       }
 
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "This laundry bag has already been collected",
+      if (existingOrder.status === "collected") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This cycle has already been collected",
+        });
+      }
+
+      const [washedOrder] = await db
+        .update(laundryOrder)
+        .set({
+          tagId: tagRecord.id,
+          washedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(laundryOrder.id, existingOrder.id))
+        .returning({
+          id: laundryOrder.id,
+          source: laundryOrder.source,
+          status: laundryOrder.status,
+          serviceDate: laundryOrder.serviceDate,
+          washedAt: laundryOrder.washedAt,
+        });
+
+      if (!washedOrder) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not update the laundry order to washed",
+        });
+      }
+
+      return {
+        stage: "washing",
+        message: washedMessage,
+        order: washedOrder,
+        student: owner,
+        note: existingOrder.note ?? null,
+        shouldNotifyStudent: false,
+        source: existingOrder.source,
+      };
+    }),
+  workerPlaceLaundryOnRack: workerProcedure
+    .input(
+      z.object({
+        tagCode: z.string().trim().min(1),
+        rackQrCode: z.string().trim().min(1),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      const tagCode = input.tagCode.trim().toUpperCase();
+      const rackQrCode = input.rackQrCode.trim().toUpperCase();
+      const tagRecord = await getAssignedTagRecordByCode(tagCode);
+      const owner = await getUserProfile(tagRecord.assignedUserId);
+      const [rack] = await db
+        .select({
+          id: laundryRack.id,
+          name: laundryRack.name,
+          block: laundryRack.block,
+          qrCode: laundryRack.qrCode,
+        })
+        .from(laundryRack)
+        .where(eq(laundryRack.qrCode, rackQrCode))
+        .limit(1);
+
+      if (!rack) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Rack QR is not mapped to any rack",
+        });
+      }
+
+      const processingOrder = await getLatestProcessingOrderForUser(owner.id);
+      if (!processingOrder) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "No washed laundry bag is waiting for rack placement",
+        });
+      }
+
+      if (!processingOrder.washedAt && processingOrder.status !== "washed") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Use washing mode before keeping this bag on a rack",
+        });
+      }
+
+      if (processingOrder.rackId) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Laundry is already on rack ${formatRackLabel(processingOrder)}`,
+          });
+        }
+
+      const now = new Date();
+      const [rackPlacedOrder] = await db
+        .update(laundryOrder)
+        .set({
+          tagId: tagRecord.id,
+          status: "washed",
+          rackId: rack.id,
+          rackPlacedAt: now,
+          washedAt: processingOrder.washedAt ?? now,
+          updatedAt: now,
+        })
+        .where(eq(laundryOrder.id, processingOrder.id))
+        .returning({
+          id: laundryOrder.id,
+          status: laundryOrder.status,
+          serviceDate: laundryOrder.serviceDate,
+          washedAt: laundryOrder.washedAt,
+          rackPlacedAt: laundryOrder.rackPlacedAt,
+        });
+
+      if (!rackPlacedOrder) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not place the laundry bag on the rack",
+        });
+      }
+
+      void sendLaundryWashedNotification({
+        userId: owner.id,
+        orderId: rackPlacedOrder.id,
+        tagCode: tagRecord.code,
+        rackLabel: formatRackLabel(rack),
+      }).catch((error) => {
+        console.error("Could not send rack-ready push notification", error);
       });
+
+      return {
+        stage: "rack",
+        message: `Laundry kept on rack ${formatRackLabel(rack)}`,
+        order: rackPlacedOrder,
+        student: owner,
+        note: processingOrder.note ?? null,
+        rack,
+      };
     }),
   studentCollectLaundry: studentProcedure
     .input(
@@ -2162,22 +2498,7 @@ export const appRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const [tagRecord] = await db
-        .select({
-          id: laundryTag.id,
-          assignedUserId: laundryTag.assignedUserId,
-          code: laundryTag.code,
-        })
-        .from(laundryTag)
-        .where(eq(laundryTag.code, input.tagCode))
-        .limit(1);
-
-      if (!tagRecord?.assignedUserId) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Tag not assigned to a student",
-        });
-      }
+      const tagRecord = await getAssignedTagRecordByCode(input.tagCode.trim().toUpperCase());
 
       const [proxyPermission] = await db
         .select({ id: laundryProxy.id })
@@ -2211,6 +2532,7 @@ export const appRouter = router({
           and(
             eq(laundryOrder.userId, tagRecord.assignedUserId),
             eq(laundryOrder.status, "washed"),
+            isNotNull(laundryOrder.rackId),
           ),
         )
         .orderBy(desc(laundryOrder.serviceDate))
@@ -2219,7 +2541,7 @@ export const appRouter = router({
       if (!washedOrder) {
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: "No washed laundry is ready for collection",
+          message: "No rack-ready laundry is available for collection",
         });
       }
 

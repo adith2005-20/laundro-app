@@ -5,11 +5,19 @@ dotenv.config({
   path: "../../apps/server/.env",
 });
 
+const databaseUrl =
+  process.env.DATABASE_URL_DIRECT ||
+  process.env.DATABASE_URL_UNPOOLED ||
+  process.env.POSTGRES_URL_NON_POOLING ||
+  process.env.DATABASE_URL ||
+  "";
+
 export default defineConfig({
   schema: "./src/schema",
   out: "./src/migrations",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL || "",
+    // Prefer a direct connection for push/migrate commands and fall back to the app URL.
+    url: databaseUrl,
   },
 });

@@ -107,6 +107,28 @@ export const laundrySchedule = pgTable(
   ],
 );
 
+export const laundryRack = pgTable(
+  "laundry_rack",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    block: text("block").notNull(),
+    qrCode: text("qr_code").notNull().unique(),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("laundry_rack_block_idx").on(table.block),
+    uniqueIndex("laundry_rack_name_block_idx").on(table.name, table.block),
+  ],
+);
+
 export const laundryOrder = pgTable(
   "laundry_order",
   {
@@ -122,6 +144,8 @@ export const laundryOrder = pgTable(
     status: laundryOrderStatusEnum("status").notNull().default("scheduled"),
     submittedAt: timestamp("submitted_at"),
     washedAt: timestamp("washed_at"),
+    rackId: text("rack_id").references(() => laundryRack.id, { onDelete: "set null" }),
+    rackPlacedAt: timestamp("rack_placed_at"),
     collectedAt: timestamp("collected_at"),
     collectedByUserId: text("collected_by_user_id").references(() => user.id, {
       onDelete: "set null",
@@ -135,6 +159,7 @@ export const laundryOrder = pgTable(
   (table) => [
     index("laundry_order_user_idx").on(table.userId),
     index("laundry_order_status_idx").on(table.status),
+    index("laundry_order_rack_idx").on(table.rackId),
     uniqueIndex("laundry_order_user_service_date_idx").on(table.userId, table.serviceDate),
   ],
 );
@@ -359,6 +384,14 @@ export const laundryScheduleRelations = relations(laundrySchedule, ({ one }) => 
   }),
 }));
 
+export const laundryRackRelations = relations(laundryRack, ({ one, many }) => ({
+  createdByUser: one(user, {
+    fields: [laundryRack.createdByUserId],
+    references: [user.id],
+  }),
+  orders: many(laundryOrder),
+}));
+
 export const laundryOrderRelations = relations(laundryOrder, ({ one }) => ({
   user: one(user, {
     fields: [laundryOrder.userId],
@@ -367,6 +400,10 @@ export const laundryOrderRelations = relations(laundryOrder, ({ one }) => ({
   tag: one(laundryTag, {
     fields: [laundryOrder.tagId],
     references: [laundryTag.id],
+  }),
+  rack: one(laundryRack, {
+    fields: [laundryOrder.rackId],
+    references: [laundryRack.id],
   }),
   collectedByUser: one(user, {
     fields: [laundryOrder.collectedByUserId],

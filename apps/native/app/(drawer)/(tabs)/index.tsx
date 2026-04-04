@@ -212,21 +212,36 @@ export default function HomeScreen() {
     const nextDate = summary.nextSchedule?.serviceDate;
     const tagCode = summary.tag?.code;
     const clothesCount = summary.latestOrder?.clothesCount;
+    const rackLabel = summary.latestOrder?.rackName
+      ? `${summary.latestOrder.rackBlock ?? "Rack"}-${summary.latestOrder.rackName}`
+      : null;
+    const isRackReady = summary.latestOrder?.status === "washed" && !!summary.latestOrder?.rackId;
+    const isAwaitingRackPlacement =
+      summary.latestOrder?.status === "submitted" && !!summary.latestOrder?.washedAt;
     const registrationNumber = summary.profile.registrationNumber;
     const openIssues = summary.openGrievanceCount;
     const proxyName = summary.proxy?.proxyName;
-    const cycleGuidance = status === "washed"
+    const cycleGuidance = isRackReady
       ? {
           tone: "success" as const,
-          title: "Ready for collection",
-          detail: "Scan the bag once at pickup.",
+          title: "Collection is unlocked",
+          detail: rackLabel
+            ? `Head to rack ${rackLabel}, collect the bag, and scan the tag once to close this cycle.`
+            : "Head to the dhobi desk and scan the tag once to close this cycle.",
           icon: "checkmark-done-outline" as const,
         }
+      : isAwaitingRackPlacement
+        ? {
+            tone: "info" as const,
+            title: "Bag is washed",
+            detail: "The worker still needs to keep it on a rack before collection unlocks.",
+            icon: "hourglass-outline" as const,
+          }
       : status === "submitted"
         ? {
             tone: "info" as const,
-            title: "Bag received",
-            detail: "The next worker scan will mark it washed.",
+            title: "Bag is with the dhobi",
+            detail: "The next worker scans cover washing first and then rack placement.",
             icon: "water-outline" as const,
           }
         : !tagCode
@@ -307,6 +322,17 @@ export default function HomeScreen() {
             icon={cycleGuidance.icon}
           />
 
+          {rackLabel ? (
+            <InlineBanner
+              tone={isRackReady ? "success" : "info"}
+              title={`Collection rack ${rackLabel}`}
+              detail={isRackReady
+                ? "This rack is now visible to you because the worker completed the rack scan."
+                : "The wash is done. Final rack placement is still being confirmed."}
+              icon="albums-outline"
+            />
+          ) : null}
+
           <View className="flex-row gap-3">
             <MetricTile
               label="Next service date"
@@ -316,11 +342,17 @@ export default function HomeScreen() {
               icon="calendar-outline"
             />
             <MetricTile
-              label="Proxy"
-              value={proxyName ?? "Not set"}
-              detail={proxyName ? "This student is approved to collect on your behalf." : "Assign a proxy before collection if someone else may need to pick up your bag."}
-              tone={proxyName ? "info" : "neutral"}
-              icon="people-outline"
+              label={rackLabel ? "Collection rack" : "Proxy"}
+              value={rackLabel ?? proxyName ?? "Not set"}
+              detail={rackLabel
+                ? isRackReady
+                  ? "Go to this rack before scanning at handoff."
+                  : "Rack placement is in progress."
+                : proxyName
+                  ? "This student is approved to collect on your behalf."
+                  : "Assign a proxy before collection if someone else may need to pick up your bag."}
+              tone={rackLabel ? (isRackReady ? "success" : "info") : proxyName ? "info" : "neutral"}
+              icon={rackLabel ? "albums-outline" : "people-outline"}
             />
           </View>
 
@@ -330,7 +362,11 @@ export default function HomeScreen() {
                 Reg no {registrationNumber ?? "Missing"}
               </Text>
               <Text style={{ color: theme.textSoft, fontSize: 12 }}>
-                {status === "washed" ? "Ready to collect now" : "Collection opens after wash-return"}
+                {isRackReady
+                  ? "Ready to collect now"
+                  : isAwaitingRackPlacement
+                    ? "Waiting for rack placement"
+                    : "Collection opens after rack placement"}
               </Text>
             </View>
             <View style={{ flexDirection: "row", gap: 10 }}>
@@ -356,9 +392,15 @@ export default function HomeScreen() {
           />
           <MetricTile
             label="Collection unlocked"
-            value={status === "washed" ? "Yes" : "No"}
-            detail={status === "washed" ? "Your next scan should complete the handoff." : "Collection becomes available only after the wash-return scan."}
-            tone={status === "washed" ? "success" : "neutral"}
+            value={isRackReady ? "Yes" : "No"}
+            detail={isRackReady
+              ? rackLabel
+                ? `Bag is ready on rack ${rackLabel}.`
+                : "Your next scan should complete the handoff."
+              : isAwaitingRackPlacement
+                ? "The bag is washed but not yet kept on a rack."
+                : "Collection becomes available only after the rack scan."}
+            tone={isRackReady ? "success" : "neutral"}
             icon="scan-outline"
           />
         </View>
@@ -396,8 +438,17 @@ export default function HomeScreen() {
     const recentActivity = workerBoard.recentActivity;
 
     const dueQueue = queue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
-    const washQueue = queue.filter((item) => item.orderStatus === "submitted");
-    const readyQueue = queue.filter((item) => item.orderStatus === "washed");
+    const washQueue = queue.filter(
+      (item) => item.orderStatus === "submitted" && !item.washedAt,
+    );
+    const awaitingRackQueue = queue.filter(
+      (item) =>
+        (item.orderStatus === "submitted" && !!item.washedAt)
+        || (item.orderStatus === "washed" && !item.rackId),
+    );
+    const readyQueue = queue.filter(
+      (item) => item.orderStatus === "washed" && !!item.rackId,
+    );
     const collectedQueue = queue.filter((item) => item.orderStatus === "collected");
 
     return (
@@ -432,11 +483,28 @@ export default function HomeScreen() {
             icon="water-outline"
           />
           <MetricTile
+            label="Awaiting rack"
+            value={String(awaitingRackQueue.length)}
+            detail="Washed bags that still need the rack QR step."
+            tone={awaitingRackQueue.length ? "warning" : "neutral"}
+            icon="albums-outline"
+          />
+        </View>
+
+        <View className="flex-row gap-3">
+          <MetricTile
             label="Ready on rack"
             value={String(readyQueue.length)}
             detail="Collection is now unlocked for these students or proxies."
             tone="success"
             icon="checkmark-done-outline"
+          />
+          <MetricTile
+            label="Collected"
+            value={String(collectedQueue.length)}
+            detail="Completed handoffs already closed this shift."
+            tone="neutral"
+            icon="archive-outline"
           />
         </View>
 
@@ -448,25 +516,41 @@ export default function HomeScreen() {
           />
           {queue.length ? (
             <View style={{ gap: 12 }}>
-              {[...dueQueue, ...washQueue, ...readyQueue].slice(0, 6).map((item) => (
+              {[...dueQueue, ...washQueue, ...awaitingRackQueue, ...readyQueue].slice(0, 6).map((item) => (
                 <QueueItem
                   key={`${item.studentId}-${item.serviceDate}`}
                   title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
-                  detail={item.tagCode ? `${item.tagCode} • ${item.registrationNumber ?? "No reg no"}` : "No active tag assigned yet"}
+                  detail={item.tagCode
+                    ? item.rackName
+                      ? `${item.tagCode} • Rack ${item.rackBlock ?? "?"}-${item.rackName}`
+                      : `${item.tagCode} • ${item.registrationNumber ?? "No reg no"}`
+                    : "No active tag assigned yet"}
                   meta={
-                    item.orderStatus === "submitted"
+                    item.orderStatus === "submitted" && item.washedAt
+                      ? `Washed ${formatDateTime(item.washedAt)} • scan rack next`
+                      : item.orderStatus === "submitted"
                       ? `Submitted ${formatDateTime(item.submittedAt)}`
                       : item.orderStatus === "washed"
-                        ? `Washed ${formatDateTime(item.washedAt)}`
+                        ? item.rackName
+                          ? `Ready on rack ${item.rackBlock ?? "?"}-${item.rackName}`
+                          : "Rack placement still pending"
                         : item.accessType === "open_slot"
                           ? "Waiting for open-bag drop-off scan"
                           : "Waiting for drop-off scan"
                   }
-                  status={(item.orderStatus ?? "scheduled") as LaundryStatus}
+                  status={(item.orderStatus === "washed" && !item.rackId ? "submitted" : item.orderStatus ?? "scheduled") as LaundryStatus}
                   statusLabel={item.accessType === "open_slot" && (item.orderStatus ?? "scheduled") === "scheduled" ? "open bag" : undefined}
                   statusTone={item.accessType === "open_slot" && (item.orderStatus ?? "scheduled") === "scheduled" ? "info" : undefined}
                 />
               ))}
+              {awaitingRackQueue.length ? (
+                <InlineBanner
+                  tone="warning"
+                  title={`${awaitingRackQueue.length} bag${awaitingRackQueue.length > 1 ? "s" : ""} still need a rack scan`}
+                  detail="Use Keep in rack mode after the wash scan so students can see the exact rack."
+                  icon="albums-outline"
+                />
+              ) : null}
               {collectedQueue.length ? (
                 <InlineBanner
                   tone="success"
@@ -497,16 +581,20 @@ export default function HomeScreen() {
               <QueueItem
                 key={item.orderId}
                 title={item.studentName}
-                detail={`${item.tagCode ?? "Tag pending"} • ${item.registrationNumber ?? "No reg no"}`}
-                meta={`Updated ${formatDateTime(item.updatedAt ?? item.collectedAt ?? item.washedAt ?? item.submittedAt)}`}
-                status={item.status as LaundryStatus}
+                detail={item.rackName
+                  ? `${item.tagCode ?? "Tag pending"} • Rack ${item.rackBlock ?? "?"}-${item.rackName}`
+                  : item.washedAt && item.status === "submitted"
+                    ? `${item.tagCode ?? "Tag pending"} • Washed, waiting for rack`
+                    : `${item.tagCode ?? "Tag pending"} • ${item.registrationNumber ?? "No reg no"}`}
+                meta={`Updated ${formatDateTime(item.updatedAt ?? item.rackPlacedAt ?? item.collectedAt ?? item.washedAt ?? item.submittedAt)}`}
+                status={(item.status === "washed" && !item.rackName ? "submitted" : item.status) as LaundryStatus}
               />
             ))
           ) : (
             <EmptyStatePanel
               icon="scan-outline"
               title="No scan history yet"
-              message="Once the shift starts, submitted and washed events collect here."
+              message="Once the shift starts, submitted, washing, and rack events collect here."
               tone="neutral"
             />
           )}

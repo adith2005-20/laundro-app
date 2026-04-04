@@ -211,11 +211,16 @@ export function AppNotificationsProvider({ children }: PropsWithChildren) {
       return;
     }
 
-    if (lastOrderMarkerRef.current !== currentMarker && latestOrder.status === "washed") {
+    if (latestOrder && lastOrderMarkerRef.current !== currentMarker && latestOrder.status === "washed") {
       const bagCode = studentSummary.tag?.code ?? "your laundry bag";
+      const rackLabel = latestOrder.rackName
+        ? `${latestOrder.rackBlock ?? "Rack"}-${latestOrder.rackName}`
+        : null;
       void scheduleNow(
-        "Laundry washed",
-        `${bagCode} is washed and ready for collection.`,
+        "Laundry ready to collect",
+        rackLabel
+          ? `${bagCode} is ready for collection on rack ${rackLabel}.`
+          : `${bagCode} is washed and ready for collection.`,
         "/(drawer)/(tabs)",
       );
     }

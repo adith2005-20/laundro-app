@@ -12,7 +12,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { LoadingPanel } from "@/components/app-primitives";
 import { useAdminTagTarget } from "@/contexts/admin-tag-target-context";
 import { authClient } from "@/lib/auth-client";
-import { hapticError, hapticImpact, hapticSuccess } from "@/lib/haptics";
+import { hapticError, hapticImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import { useUITheme } from "@/lib/ui-theme";
 import { SignedOutState } from "@/components/signed-out-state";
 import { queryClient, trpc } from "@/utils/trpc";
@@ -43,6 +43,12 @@ type FeedbackState = {
   detail?: string;
 };
 
+type WorkerMode = "submission" | "washing" | "keep_in_rack";
+
+function formatRackLabel(rack: { block: string; name: string }) {
+  return `${rack.block}-${rack.name}`;
+}
+
 function ScannerFrame({ color }: { color: string }) {
   const cornerStyle = {
     position: "absolute" as const,
@@ -53,8 +59,8 @@ function ScannerFrame({ color }: { color: string }) {
 
   return (
     <View
-      pointerEvents="none"
       style={{
+        pointerEvents: "none",
         width: 248,
         height: 248,
         borderRadius: 36,
@@ -113,8 +119,8 @@ function FeedbackOverlay({
 
   return (
     <View
-      pointerEvents="none"
       style={{
+        pointerEvents: "none",
         position: "absolute",
         inset: 0,
         alignItems: "center",
@@ -196,11 +202,14 @@ export default function ScannerScreen() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [feedbackId, setFeedbackId] = useState(0);
+  const [workerMode, setWorkerMode] = useState<WorkerMode>("submission");
+  const [pendingRackTagCode, setPendingRackTagCode] = useState<string | null>(null);
   const scanLockRef = useRef(false);
   const unlockTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScanRef = useRef<{ tagCode: string; at: number } | null>(null);
 
-  const workerScan = useMutation(trpc.workerScanLaundry.mutationOptions());
+  const workerProcess = useMutation(trpc.workerProcessLaundry.mutationOptions());
+  const workerPlaceOnRack = useMutation(trpc.workerPlaceLaundryOnRack.mutationOptions());
   const studentCollect = useMutation(trpc.studentCollectLaundry.mutationOptions());
   const adminAssign = useMutation(trpc.adminAssignTagToStudent.mutationOptions());
 
@@ -243,6 +252,12 @@ export default function ScannerScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (role !== "worker" || workerMode !== "keep_in_rack") {
+      setPendingRackTagCode(null);
+    }
+  }, [role, workerMode]);
+
   function scheduleUnlock() {
     if (unlockTimeoutRef.current) {
       clearTimeout(unlockTimeoutRef.current);
@@ -262,10 +277,33 @@ export default function ScannerScreen() {
   }
 
   async function executeWorkerScan(tagCode: string) {
-    const data = await workerScan.mutateAsync({ tagCode });
+    if (workerMode === "keep_in_rack") {
+      if (!pendingRackTagCode) {
+        setPendingRackTagCode(tagCode);
+        return {
+          title: "Bag selected",
+          message: "Now scan the rack QR to complete placement.",
+          detail: tagCode,
+        };
+      }
+
+      const data = await workerPlaceOnRack.mutateAsync({
+        tagCode: pendingRackTagCode,
+        rackQrCode: tagCode,
+      });
+      setPendingRackTagCode(null);
+      await queryClient.invalidateQueries();
+      return {
+        title: "Kept on rack",
+        message: data.message,
+        detail: formatRackLabel(data.rack),
+      };
+    }
+
+    const data = await workerProcess.mutateAsync({ mode: workerMode, tagCode });
     await queryClient.invalidateQueries();
     return {
-      title: data.stage === "washed" ? "Bag washed" : "Bag submitted",
+      title: workerMode === "washing" ? "Wash logged" : "Bag submitted",
       message: data.message,
       detail: data.student.name,
     };
@@ -343,7 +381,11 @@ export default function ScannerScreen() {
               : "Collection blocked",
         message:
           error instanceof Error ? error.message : "The scan could not be completed",
-        detail: role === "worker" ? "No status change was applied" : undefined,
+        detail: role === "worker"
+          ? workerMode === "keep_in_rack" && pendingRackTagCode
+            ? "Bag is still selected. Scan the rack QR again."
+            : "No status change was applied"
+          : undefined,
       });
     } finally {
       setIsProcessing(false);
@@ -357,18 +399,36 @@ export default function ScannerScreen() {
 
   const headerTitle =
     role === "worker"
-      ? "Worker scan"
+      ? workerMode === "submission"
+        ? "Submission scan"
+        : workerMode === "washing"
+          ? "Washing scan"
+          : "Keep in rack"
       : role === "admin"
         ? "Tag assign"
         : "Collection scan";
   const headerDetail =
     role === "worker"
-      ? "Point at bag barcode"
+      ? workerMode === "keep_in_rack"
+        ? pendingRackTagCode
+          ? `Bag ${pendingRackTagCode} locked. Scan the rack QR now.`
+          : "Scan the bag tag first, then scan the rack QR."
+        : workerMode === "washing"
+          ? "Point at the bag barcode after the wash is done."
+          : "Point at the bag barcode when the student submits it."
       : role === "admin"
         ? adminTargetRegistrationNumber
           ? `${adminTargetName ?? "Student"} · ${adminTargetRegistrationNumber}`
           : "Use the Desk tab for tag mapping"
         : "Owner or proxy";
+  const frameInstruction =
+    role === "worker"
+      ? workerMode === "keep_in_rack" && pendingRackTagCode
+        ? "Center the rack QR inside the frame"
+        : "Center the bag barcode inside the frame"
+      : role === "admin" && !adminTargetRegistrationNumber
+        ? "Select a student and assign tags from the Desk tab"
+        : "Center the barcode inside the frame";
   const cameraEnabled = (role !== "admin" || !!adminTargetRegistrationNumber) && !isProcessing && !feedback;
 
   if (!permission) {
@@ -442,12 +502,90 @@ export default function ScannerScreen() {
         onBarcodeScanned={cameraEnabled ? handleBarcodeScanned : undefined}
       />
 
+      {role === "worker" ? (
+        <View
+          style={{
+            position: "absolute",
+            top: 54,
+            left: 16,
+            right: 16,
+            gap: 10,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              gap: 8,
+              padding: 6,
+              borderRadius: 28,
+              backgroundColor: "rgba(0,0,0,0.52)",
+            }}
+          >
+            {[
+              { key: "submission" as const, label: "Submission" },
+              { key: "washing" as const, label: "Washing" },
+              { key: "keep_in_rack" as const, label: "Keep in rack" },
+            ].map((modeOption) => {
+              const active = workerMode === modeOption.key;
+
+              return (
+                <Pressable
+                  key={modeOption.key}
+                  onPress={() => {
+                    hapticSelection();
+                    setWorkerMode(modeOption.key);
+                  }}
+                  style={{
+                    flex: 1,
+                    borderRadius: 22,
+                    backgroundColor: active ? theme.accent : "rgba(255,255,255,0.08)",
+                    paddingVertical: 12,
+                    paddingHorizontal: 10,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "#FFFFFF",
+                      fontSize: 13,
+                      fontFamily: active ? "Inter_800ExtraBold" : "Inter_700Bold",
+                    }}
+                  >
+                    {modeOption.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {workerMode === "keep_in_rack" && pendingRackTagCode ? (
+            <Pressable
+              onPress={() => {
+                hapticSelection();
+                setPendingRackTagCode(null);
+              }}
+              style={{
+                alignSelf: "center",
+                borderRadius: 999,
+                backgroundColor: "rgba(0,0,0,0.52)",
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontFamily: "Inter_700Bold", fontSize: 13 }}>
+                Clear selected bag
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       <View
-        pointerEvents="none"
         style={{
+          pointerEvents: "none",
           ...StyleSheet.absoluteFillObject,
           justifyContent: "space-between",
-          paddingTop: 68,
+          paddingTop: role === "worker" ? 148 : 68,
           paddingBottom: 148,
           paddingHorizontal: 20,
         }}
@@ -487,9 +625,7 @@ export default function ScannerScreen() {
             color={feedback?.kind === "error" ? theme.warning : theme.accent}
           />
           <Text style={{ color: "rgba(255,255,255,0.82)", fontSize: 13 }}>
-            {role === "admin" && !adminTargetRegistrationNumber
-              ? "Select a student and assign tags from the Desk tab"
-              : "Center the barcode inside the frame"}
+            {frameInstruction}
           </Text>
           {role === "admin" && adminTargetRegistrationNumber ? (
             <Text

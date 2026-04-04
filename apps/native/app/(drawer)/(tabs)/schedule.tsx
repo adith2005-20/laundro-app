@@ -224,6 +224,8 @@ export default function ScheduleScreen() {
   const [studentSearch, setStudentSearch] = useState("");
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [tagCode, setTagCode] = useState("");
+  const [rackName, setRackName] = useState("");
+  const [rackBlock, setRackBlock] = useState("A");
   const [openSlotDate, setOpenSlotDate] = useState(`${getCurrentMonthKey()}-01`);
   const [openSlotCapacity, setOpenSlotCapacity] = useState("0");
   const [draftEntries, setDraftEntries] = useState<Array<{ id: string; serviceDate: string; block: string; roomNumber: string }>>([]);
@@ -265,6 +267,11 @@ export default function ScheduleScreen() {
   );
   const adminTagInventory = useQuery(
     trpc.adminTagInventory.queryOptions({ academicYear }, {
+      enabled: isLive && role === "admin",
+    }),
+  );
+  const adminRacks = useQuery(
+    trpc.adminListRacks.queryOptions(undefined, {
       enabled: isLive && role === "admin",
     }),
   );
@@ -312,6 +319,7 @@ export default function ScheduleScreen() {
     ...tag,
     studentName: tag.assignedStudentName ?? tag.studentName ?? null,
   }));
+  const adminRackData = adminRacks.data ?? [];
   const workerBoardData = workerBoard.data ?? { today: "", queue: [], recentActivity: [] };
 
   useEffect(() => {
@@ -456,6 +464,26 @@ export default function ScheduleScreen() {
         setBanner({
           tone: "danger",
           title: "Tag assignment failed",
+          detail: error.message,
+        });
+      },
+    }),
+  );
+  const createRack = useMutation(
+    trpc.adminCreateRack.mutationOptions({
+      onSuccess(data) {
+        setRackName("");
+        queryClient.invalidateQueries();
+        setBanner({
+          tone: "success",
+          title: "Rack created",
+          detail: `${data.block}-${data.name} is ready. QR payload: ${data.qrCode}`,
+        });
+      },
+      onError(error) {
+        setBanner({
+          tone: "danger",
+          title: "Rack create failed",
           detail: error.message,
         });
       },
@@ -671,6 +699,27 @@ export default function ScheduleScreen() {
       tagCode: normalizedTag,
       registrationNumber: selectedStudent.registrationNumber,
       academicYear,
+    });
+  }
+
+  function submitRackCreation() {
+    const normalizedBlock = rackBlock.trim().toUpperCase();
+    const normalizedName = rackName.trim();
+
+    if (!normalizedBlock || !normalizedName) {
+      setBanner({
+        tone: "warning",
+        title: "Complete the rack form",
+        detail: "Rack block and rack name are both required before saving.",
+      });
+      return;
+    }
+
+    hapticImpact();
+
+    createRack.mutate({
+      block: normalizedBlock,
+      name: normalizedName,
     });
   }
 
@@ -969,6 +1018,7 @@ export default function ScheduleScreen() {
 
     const monthEntries = adminMonthEntries;
     const floorsInMonth = new Set(monthEntries.map((entry) => formatCompactFloorLabel(entry.block, entry.roomNumber)));
+    const rackBlocks = new Set(adminRackData.map((rack) => rack.block));
     const mappedCount = adminTagInventoryData.mappedCount;
     const unmappedCount = adminTagInventoryData.unmappedCount;
     const lostCount = adminTagInventoryData.lostCount;
@@ -1224,6 +1274,85 @@ export default function ScheduleScreen() {
 
         <GlassPanel className="p-5" style={{ gap: 16 }}>
           <SectionHeading
+            eyebrow="Rack desk"
+            title="Create collection racks"
+            detail="Each rack gets a block, a display name, and a QR payload the worker can scan in Keep in rack mode."
+          />
+          <View className="flex-row gap-3">
+            <MetricTile
+              label="Racks"
+              value={String(adminRackData.length)}
+              detail="Live collection racks saved for the worker flow."
+              tone="accent"
+              icon="albums-outline"
+            />
+            <MetricTile
+              label="Rack blocks"
+              value={String(rackBlocks.size)}
+              detail="How many hostel blocks already have rack coverage."
+              tone="info"
+              icon="layers-outline"
+            />
+          </View>
+          <View className="flex-row gap-3">
+            <View style={{ flex: 1 }}>
+              <InputField
+                label="Rack block"
+                value={rackBlock}
+                onChangeText={setRackBlock}
+                placeholder="A"
+              />
+            </View>
+            <View style={{ flex: 2 }}>
+              <InputField
+                label="Rack name"
+                value={rackName}
+                onChangeText={setRackName}
+                placeholder="Rack 1"
+                autoCapitalize="characters"
+              />
+            </View>
+          </View>
+          <ActionButton
+            label={createRack.isPending ? "Saving rack..." : "Create rack"}
+            onPress={submitRackCreation}
+          />
+          {adminRackData.length ? (
+            <View style={{ gap: 10 }}>
+              {adminRackData.slice(0, 6).map((rack) => (
+                <View
+                  key={rack.id}
+                  style={{
+                    borderRadius: 22,
+                    backgroundColor: theme.panelAlt,
+                    padding: 14,
+                    gap: 6,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <Text style={{ color: theme.text, fontFamily: "Inter_700Bold", fontSize: 16 }}>
+                      {rack.block}-{rack.name}
+                    </Text>
+                    <StatusPill label="Ready" tone="success" icon="qr-code-outline" />
+                  </View>
+                  <Text style={{ color: theme.textMuted }}>
+                    QR payload: {rack.qrCode}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <EmptyStatePanel
+              icon="albums-outline"
+              title="No racks created yet"
+              message="Create the first rack so workers can finish the keep-in-rack flow."
+              tone="warning"
+            />
+          )}
+        </GlassPanel>
+
+        <GlassPanel className="p-5" style={{ gap: 16 }}>
+          <SectionHeading
             eyebrow="Draft composer"
             title="Build the month"
             detail="Add one floor slot at a time or generate a weekly lane from a single seed date."
@@ -1419,8 +1548,13 @@ export default function ScheduleScreen() {
   }
 
   const awaitingDropOff = workerQueue.filter((item) => !item.orderStatus || item.orderStatus === "scheduled");
-  const inWash = workerQueue.filter((item) => item.orderStatus === "submitted");
-  const readyRack = workerQueue.filter((item) => item.orderStatus === "washed");
+  const inWash = workerQueue.filter((item) => item.orderStatus === "submitted" && !item.washedAt);
+  const awaitingRack = workerQueue.filter(
+    (item) =>
+      (item.orderStatus === "submitted" && !!item.washedAt)
+      || (item.orderStatus === "washed" && !item.rackId),
+  );
+  const readyRack = workerQueue.filter((item) => item.orderStatus === "washed" && !!item.rackId);
   const collected = workerQueue.filter((item) => item.orderStatus === "collected");
 
   return (
@@ -1441,11 +1575,28 @@ export default function ScheduleScreen() {
           icon="hourglass-outline"
         />
         <MetricTile
+          label="Awaiting rack"
+          value={String(awaitingRack.length)}
+          detail="Bags washed already but still missing the rack QR scan."
+          tone={awaitingRack.length ? "warning" : "neutral"}
+          icon="albums-outline"
+        />
+      </View>
+
+      <View className="flex-row gap-3">
+        <MetricTile
           label="Ready on rack"
           value={String(readyRack.length)}
           detail="Bag has been washed and is now collectible."
           tone="success"
           icon="checkmark-done-outline"
+        />
+        <MetricTile
+          label="Collected"
+          value={String(collected.length)}
+          detail="Closed handoffs already moved off the active queue."
+          tone="neutral"
+          icon="archive-outline"
         />
       </View>
 
@@ -1497,8 +1648,34 @@ export default function ScheduleScreen() {
           <EmptyStatePanel
             icon="water-outline"
             title="Wash-return queue is clear"
-            message="No bags are currently stuck between submission and washed."
+            message="No bags are currently waiting for the dedicated washing scan."
             tone="info"
+          />
+        )}
+      </GlassPanel>
+
+      <GlassPanel className="p-5" style={{ gap: 16 }}>
+        <SectionHeading
+          eyebrow="Needs third scan"
+          title="Rack placement queue"
+          detail="These bags are washed already and just need the rack QR before the student can collect."
+        />
+        {awaitingRack.length ? (
+          awaitingRack.map((item) => (
+            <QueueCard
+              key={`${item.studentId}-${item.block}-${item.roomNumber}-rack`}
+              title={`${item.studentName} • ${formatCompactFloorLabel(item.block, item.roomNumber)}`}
+              subtitle={`${item.tagCode ?? "No tag"} • ${item.registrationNumber ?? "No reg no"}`}
+              meta={`Washed ${formatHumanDate(item.serviceDate)} • scan rack next`}
+              status="submitted"
+            />
+          ))
+        ) : (
+          <EmptyStatePanel
+            icon="albums-outline"
+            title="Rack queue is clear"
+            message="Every washed bag already has a rack assigned."
+            tone="success"
           />
         )}
       </GlassPanel>
@@ -1514,7 +1691,9 @@ export default function ScheduleScreen() {
             <QueueCard
               key={`${item.studentId}-${item.block}-${item.roomNumber}`}
               title={`${item.studentName} • ${item.accessType === "open_slot" ? "Open bag" : formatCompactFloorLabel(item.block, item.roomNumber)}`}
-              subtitle={`${item.tagCode ?? "No tag"} • ${item.registrationNumber ?? "No reg no"}`}
+              subtitle={item.rackName
+                ? `${item.tagCode ?? "No tag"} • Rack ${item.rackBlock ?? "?"}-${item.rackName}`
+                : `${item.tagCode ?? "No tag"} • ${item.registrationNumber ?? "No reg no"}`}
               meta="Student or proxy can now collect"
               status="washed"
               accessLabel={item.accessType === "open_slot" ? "Open bag" : undefined}
@@ -1524,7 +1703,7 @@ export default function ScheduleScreen() {
           <EmptyStatePanel
             icon="shirt-outline"
             title="No bags on the ready rack"
-            message="As soon as the second scan happens, those bags show up here."
+            message="As soon as the rack scan happens, those bags show up here."
             tone="neutral"
           />
         )}
